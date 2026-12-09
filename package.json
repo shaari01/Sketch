@@ -1,0 +1,20 @@
+{
+  "name": "paint",
+  "version": "1.0.0",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -p . && vite build",
+    "preview": "vite preview"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "vite": "^6.4.6",
+    "vite-plugin-pwa": "^2.0.0"
+  },
+  "dependencies": {
+    "ag-psd": "^34.2.5",
+    "pdf-lib": "^1.17.1"
+  },
+  "private": true,
+  "type": "module"
+}

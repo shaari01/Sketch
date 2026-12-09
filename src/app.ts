@@ -1,0 +1,678 @@
+// Application controller: state, rendering loop, canvas input and gestures.
+import { Doc, Layer, History, snap, replaceLayerPixels, Cmd } from './doc';
+import { BRUSHES } from './brushes';
+import { StrokeEngine, Tool, InPt } from './stroke';
+import { View, composite, FloatLayer } from './view';
+import { RGB, clamp, makeCanvas, ctx2d, Rect, isTouchDevice, hex, parseHex } from './util';
+import { saveDoc, prefs } from './storage';
+import type { UI } from './ui';
+
+export interface ToolSet { brush: number; size: number; opacity: number }
+
+interface Primary {
+  id: number; type: string; mode: 'pending' | 'draw' | 'pick' | 'xform' | 'resize' | 'pan' | 'inert';
+  sx: number; sy: number; t0: number; moved: boolean; buf: InPt[]; timer: number;
+  lx: number; ly: number;
+}
+interface Float { layer: Layer; box: Rect; tx: number; ty: number; sx: number; sy: number; rot: number; before: ImageData | null }
+
+const TAP_MOVE = 6, TAP_MS = 200, HOLD_MS = 450;
+
+export class App {
+  doc: Doc;
+  history = new History();
+  engine: StrokeEngine;
+  view = new View();
+  canvas: HTMLCanvasElement;
+  g: CanvasRenderingContext2D;
+  dpr = 1; vw = 0; vh = 0;
+  tool: Tool = 'brush';
+  tools: Record<Tool, ToolSet>;
+  color: RGB;
+  recent: string[];
+  stabilize: number;
+  float: Float | null = null;
+  resizeMode = false;
+  resizeDrag: { x0: number; y0: number; x1: number; y1: number; h: string } | null = null;
+  ui!: UI;
+  penSeen = false;
+  private dirtyRender = true;
+  private primary: Primary | null = null;
+  private touches = new Map<number, { x: number; y: number; x0: number; y0: number }>();
+  private gesture: { a: number; b: number; view: { x: number; y: number; s: number; r: number }; mid: { x: number; y: number }; d: number; ang: number; max: number; t0: number; moved: boolean; lifted?: boolean } | null = null;
+  private gestureLock = false; // fingers still down after a gesture
+  private penDownAt = 0;
+  private space = false;
+  private dirtySave = false;
+  private xformGrab: { kind: string; sx: number; sy: number; f0: Float; c: { x: number; y: number } } | null = null;
+
+  constructor(doc: Doc) {
+    this.doc = doc;
+    this.canvas = document.getElementById('view') as HTMLCanvasElement;
+    this.g = this.canvas.getContext('2d', { alpha: false, desynchronized: true }) as CanvasRenderingContext2D;
+    this.engine = new StrokeEngine(doc, this.history);
+    const def = (g: number, i: number) => BRUSHES.filter((b) => b.group === g)[i].id;
+    this.tools = prefs.load('tools', {
+      brush: { brush: def(1, 6), size: 10, opacity: 1 },
+      eraser: { brush: def(5, 2), size: 40, opacity: 1 },
+      smudge: { brush: def(5, 0), size: 50, opacity: 0.75 },
+    });
+    for (const t of ['brush', 'eraser', 'smudge'] as Tool[]) if (!BRUSHES[this.tools[t].brush]) this.tools[t].brush = 0;
+    this.color = parseHex(prefs.load('color', '#c62828'));
+    this.recent = prefs.load('recent', ['#1b1b1b', '#c62828', '#f4c542', '#2457c5', '#ffffff']);
+    this.stabilize = prefs.load('stab', 0.6);
+    doc.on(() => { this.dirtySave = true; this.requestRender(); });
+    this.history.onChange = () => { this.dirtySave = true; };
+    this.resize();
+    this.view.fit(this.vw, this.vh, doc.w, doc.h);
+    addEventListener('resize', () => { this.resize(); this.requestRender(); });
+    this.bindInput();
+    this.loop();
+    setInterval(() => this.autosave(), 4000);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) this.autosave(true); });
+    addEventListener('pagehide', () => this.autosave(true));
+  }
+
+  get set() { return this.tools[this.tool]; }
+  get brush() { return BRUSHES[this.set.brush]; }
+  savePrefs() {
+    prefs.save('tools', this.tools); prefs.save('color', hex(this.color));
+    prefs.save('recent', this.recent); prefs.save('stab', this.stabilize);
+  }
+  autosave(force = false) {
+    if (!this.dirtySave || this.engine.active) return;
+    if (!force && this.primary) return;
+    this.dirtySave = false;
+    saveDoc(this.doc);
+  }
+
+  // ---------------------------------------------------------------- render
+  resize() {
+    this.dpr = Math.min(3, devicePixelRatio || 1);
+    this.vw = innerWidth; this.vh = innerHeight;
+    this.canvas.width = Math.round(this.vw * this.dpr);
+    this.canvas.height = Math.round(this.vh * this.dpr);
+  }
+  requestRender() { this.dirtyRender = true; }
+  private loop = () => {
+    if (this.engine.active) { this.engine.flush(); this.dirtyRender = true; }
+    if (this.dirtyRender) {
+      this.dirtyRender = false;
+      composite(this.g, this.doc, this.view, this.dpr, this.vw, this.vh, this.floatLayer());
+      this.drawOverlays();
+    }
+    requestAnimationFrame(this.loop);
+  };
+  private floatLayer(): FloatLayer | null {
+    return this.float ? { layer: this.float.layer, m: this.floatMatrix(this.float) } : null;
+  }
+  floatMatrix(f: Float) {
+    const cx = f.box.x + f.box.w / 2, cy = f.box.y + f.box.h / 2;
+    return new DOMMatrix().translateSelf(cx + f.tx, cy + f.ty).rotateSelf((f.rot * 180) / Math.PI).scaleSelf(f.sx, f.sy).translateSelf(-cx, -cy);
+  }
+
+  private handleDot(g: CanvasRenderingContext2D, x: number, y: number, r = 7, round = true) {
+    const d = this.dpr;
+    g.save();
+    g.shadowColor = 'rgba(0,0,0,.5)'; g.shadowBlur = 5 * d; g.shadowOffsetY = 1.5 * d;
+    const gr = g.createRadialGradient((x - r * 0.35) * d, (y - r * 0.4) * d, 0, x * d, y * d, r * d);
+    gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.55, '#e3e6ec'); gr.addColorStop(1, '#8e96a3');
+    g.fillStyle = gr;
+    g.beginPath();
+    if (round) g.arc(x * d, y * d, r * d, 0, Math.PI * 2);
+    else g.roundRect((x - r) * d, (y - r) * d, 2 * r * d, 2 * r * d, 3 * d);
+    g.fill();
+    g.restore();
+  }
+  private poly(g: CanvasRenderingContext2D, pts: { x: number; y: number }[]) {
+    const d = this.dpr;
+    g.beginPath(); pts.forEach((p, i) => (i ? g.lineTo(p.x * d, p.y * d) : g.moveTo(p.x * d, p.y * d))); g.closePath();
+    g.lineWidth = 3 * d; g.strokeStyle = 'rgba(0,0,0,.45)'; g.setLineDash([]); g.stroke();
+    g.lineWidth = 1.4 * d; g.strokeStyle = '#fff'; g.setLineDash([6 * d, 4 * d]); g.stroke(); g.setLineDash([]);
+  }
+  xformHandles() {
+    const f = this.float!; const m = this.floatMatrix(f); const b = f.box;
+    const P = (x: number, y: number) => { const p = m.transformPoint(new DOMPoint(x, y)); return this.view.toScreen(p.x, p.y); };
+    const c = [P(b.x, b.y), P(b.x + b.w, b.y), P(b.x + b.w, b.y + b.h), P(b.x, b.y + b.h)];
+    const mid = (a: { x: number; y: number }, q: { x: number; y: number }) => ({ x: (a.x + q.x) / 2, y: (a.y + q.y) / 2 });
+    const top = mid(c[0], c[1]), ctr = mid(c[0], c[2]);
+    const nx = top.x - ctr.x, ny = top.y - ctr.y, nl = Math.hypot(nx, ny) || 1;
+    const rot = { x: top.x + (nx / nl) * 34, y: top.y + (ny / nl) * 34 };
+    return { corners: c, edges: [top, mid(c[1], c[2]), mid(c[2], c[3]), mid(c[3], c[0])], rot, top, ctr };
+  }
+  resizeHandles() {
+    const r = this.resizeDrag ?? { x0: 0, y0: 0, x1: this.doc.w, y1: this.doc.h };
+    const S = (x: number, y: number) => this.view.toScreen(x, y);
+    const mx = (r.x0 + r.x1) / 2, my = (r.y0 + r.y1) / 2;
+    return {
+      rect: [S(r.x0, r.y0), S(r.x1, r.y0), S(r.x1, r.y1), S(r.x0, r.y1)],
+      handles: { nw: S(r.x0, r.y0), n: S(mx, r.y0), ne: S(r.x1, r.y0), e: S(r.x1, my), se: S(r.x1, r.y1), s: S(mx, r.y1), sw: S(r.x0, r.y1), w: S(r.x0, my) } as Record<string, { x: number; y: number }>,
+    };
+  }
+  private drawOverlays() {
+    const g = this.g;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    if (this.float) {
+      const h = this.xformHandles();
+      this.poly(g, h.corners);
+      const d = this.dpr;
+      g.beginPath(); g.moveTo(h.top.x * d, h.top.y * d); g.lineTo(h.rot.x * d, h.rot.y * d);
+      g.strokeStyle = 'rgba(255,255,255,.85)'; g.lineWidth = 1.4 * d; g.stroke();
+      h.corners.forEach((p) => this.handleDot(g, p.x, p.y, 8));
+      h.edges.forEach((p) => this.handleDot(g, p.x, p.y, 5.5, false));
+      this.handleDot(g, h.rot.x, h.rot.y, 9);
+      // rotation glyph
+      g.save(); g.strokeStyle = '#4a5260'; g.lineWidth = 1.6 * d;
+      g.beginPath(); g.arc(h.rot.x * d, h.rot.y * d, 4.2 * d, -2.5, 1.6); g.stroke(); g.restore();
+    }
+    if (this.resizeMode) {
+      const r = this.resizeHandles();
+      this.poly(g, r.rect);
+      for (const [k, p] of Object.entries(r.handles)) this.handleDot(g, p.x, p.y, k.length === 2 ? 9 : 7, k.length === 2);
+    }
+  }
+
+  // ---------------------------------------------------------------- feedback
+  flashIcon(kind: 'undo' | 'redo' | 'lock' | 'eye') { this.ui.toast(kind); }
+
+  undo() { this.commitFloat(); if (this.history.undo()) { this.flashIcon('undo'); this.afterHistory(); } }
+  redo() { this.commitFloat(); if (this.history.redo()) { this.flashIcon('redo'); this.afterHistory(); } }
+  private afterHistory() {
+    if (this.doc.active >= this.doc.layers.length) this.doc.active = this.doc.layers.length - 1;
+    this.engine.resize();
+    this.ui.refreshLayers();
+    this.requestRender();
+  }
+
+  setTool(t: Tool) {
+    this.commitFloat(); this.endResize();
+    if (this.tool === t) { this.ui.toggleBrushes(); return; }
+    this.tool = t;
+    this.ui.closePanels();
+    this.ui.refreshTools();
+  }
+
+  useColor(c: RGB, remember = false) {
+    this.color = c;
+    if (remember) {
+      const h = hex(c);
+      this.recent = [h, ...this.recent.filter((x) => x !== h)].slice(0, 9);
+    }
+    this.ui.refreshColor();
+    this.savePrefs();
+  }
+
+  // ---------------------------------------------------------------- layer transform (tap to select)
+  layerAt(x: number, y: number): number {
+    const xi = Math.floor(x), yi = Math.floor(y);
+    if (xi < 0 || yi < 0 || xi >= this.doc.w || yi >= this.doc.h) return -2;
+    for (let i = this.doc.layers.length - 1; i >= 0; i--) {
+      const l = this.doc.layers[i];
+      if (!l.visible) continue;
+      if (l.ctx.getImageData(xi, yi, 1, 1).data[3] > 10) return i;
+    }
+    return -1;
+  }
+  contentBox(l: Layer): Rect | null {
+    const k = Math.max(1, Math.ceil(Math.max(this.doc.w, this.doc.h) / 512));
+    const w = Math.ceil(this.doc.w / k), h = Math.ceil(this.doc.h / k);
+    const c = makeCanvas(w, h), g = ctx2d(c, { willReadFrequently: true });
+    g.drawImage(l.canvas, 0, 0, w, h);
+    const d = g.getImageData(0, 0, w, h).data;
+    let x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (d[(y * w + x) * 4 + 3] > 2) {
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+    }
+    if (x1 < 0) return null;
+    const X0 = Math.max(0, (x0 - 1) * k), Y0 = Math.max(0, (y0 - 1) * k);
+    return { x: X0, y: Y0, w: Math.min(this.doc.w, (x1 + 2) * k) - X0, h: Math.min(this.doc.h, (y1 + 2) * k) - Y0 };
+  }
+  startFloat(i: number) {
+    this.commitFloat();
+    const l = this.doc.layers[i];
+    this.doc.active = i;
+    this.ui.refreshLayers();
+    if (l.locked) { this.flashIcon('lock'); return; }
+    const box = this.contentBox(l);
+    if (!box) return;
+    this.float = { layer: l, box, tx: 0, ty: 0, sx: 1, sy: 1, rot: 0, before: null };
+    this.requestRender();
+  }
+  commitFloat() {
+    const f = this.float;
+    if (!f) return;
+    this.float = null;
+    this.requestRender();
+    if (f.tx === 0 && f.ty === 0 && f.sx === 1 && f.sy === 1 && f.rot === 0) return;
+    const l = f.layer, m = this.floatMatrix(f);
+    const before = snap(l);
+    const tmp = makeCanvas(this.doc.w, this.doc.h), tg = ctx2d(tmp);
+    tg.drawImage(l.canvas, 0, 0);
+    l.ctx.clearRect(0, 0, this.doc.w, this.doc.h);
+    l.ctx.save(); l.ctx.imageSmoothingQuality = 'high'; l.ctx.setTransform(m); l.ctx.drawImage(tmp, 0, 0); l.ctx.restore();
+    tmp.width = tmp.height = 1;
+    const after = snap(l);
+    l.touch();
+    const doc = this.doc;
+    this.history.push({ bytes: before.data.length * 2, undo() { replaceLayerPixels(l, before); doc.emit('pixels'); }, redo() { replaceLayerPixels(l, after); doc.emit('pixels'); } });
+    this.ui.refreshLayers();
+  }
+
+  // ---------------------------------------------------------------- canvas resize from the background layer
+  startResize() { this.commitFloat(); this.resizeMode = true; this.requestRender(); }
+  endResize() { if (this.resizeMode) { this.resizeMode = false; this.resizeDrag = null; this.ui.dimLabel(null); this.requestRender(); } }
+  maxSide() { return isTouchDevice() ? 4096 : 8192; }
+  applyResize(x0: number, y0: number, x1: number, y1: number) {
+    const nw = Math.round(x1 - x0), nh = Math.round(y1 - y0), dx = -Math.round(x0), dy = -Math.round(y0);
+    if (nw === this.doc.w && nh === this.doc.h && dx === 0 && dy === 0) return;
+    const doc = this.doc, app = this;
+    const ow = doc.w, oh = doc.h;
+    const olds = doc.layers.map((l) => ({ l, img: snap(l) }));
+    const run = () => {
+      for (const l of doc.layers) {
+        const c = makeCanvas(nw, nh), g = ctx2d(c);
+        g.drawImage(l.canvas, dx, dy);
+        l.canvas.width = l.canvas.height = 1;
+        l.canvas = c; l.ctx = g; l.touch();
+      }
+      doc.w = nw; doc.h = nh;
+      app.shiftView(dx, dy);
+      app.engine.resize(); doc.emit('resize');
+    };
+    const cmd: Cmd = {
+      bytes: olds.reduce((s, o) => s + o.img.data.length, 0),
+      undo() {
+        doc.w = ow; doc.h = oh;
+        olds.forEach((o) => replaceLayerPixels(o.l, o.img));
+        app.shiftView(-dx, -dy);
+        app.engine.resize(); doc.emit('resize');
+      },
+      redo: run,
+    };
+    run();
+    this.history.push(cmd);
+    this.ui.refreshLayers();
+  }
+  shiftView(dx: number, dy: number) {
+    // keep the artwork where it was on screen when the origin moves
+    const a = this.view.toScreen(0, 0), b = this.view.toScreen(-dx, -dy);
+    this.view.x += b.x - a.x; this.view.y += b.y - a.y;
+    this.requestRender();
+  }
+
+  // ---------------------------------------------------------------- sampling (eyedropper)
+  private sampleCanvas = makeCanvas(1, 1);
+  private sampleCtx = ctx2d(this.sampleCanvas, { willReadFrequently: true });
+  sample(x: number, y: number): RGB | null {
+    if (x < 0 || y < 0 || x >= this.doc.w || y >= this.doc.h) return null;
+    const g = this.sampleCtx;
+    g.globalAlpha = 1;
+    g.fillStyle = this.doc.bgVisible ? this.doc.bgColor : '#ffffff'; g.fillRect(0, 0, 1, 1);
+    for (const l of this.doc.layers) if (l.visible) { g.globalAlpha = l.opacity; g.drawImage(l.canvas, Math.floor(x), Math.floor(y), 1, 1, 0, 0, 1, 1); }
+    const d = g.getImageData(0, 0, 1, 1).data;
+    return { r: d[0], g: d[1], b: d[2] };
+  }
+
+  // ---------------------------------------------------------------- input
+  private inPt(e: PointerEvent): InPt {
+    const r = this.view.toDoc(e.clientX, e.clientY);
+    let p = 1, tilt = 0, az = 0;
+    if (e.pointerType === 'pen') {
+      p = e.pressure || 0.01;
+      const alt = (e as any).altitudeAngle as number | undefined;
+      if (alt !== undefined) tilt = 1 - alt / (Math.PI / 2);
+      else tilt = clamp(Math.hypot(e.tiltX || 0, e.tiltY || 0) / 90);
+      az = (e as any).azimuthAngle ?? Math.atan2(e.tiltY || 0, e.tiltX || 0);
+      tilt = clamp((tilt - 0.42) / 0.5);
+    }
+    return { x: r.x, y: r.y, p, tilt, az, t: e.timeStamp };
+  }
+
+  private targetLayer(): Layer | null {
+    const d = this.doc;
+    if (d.active < 0 || !d.layers[d.active]) {
+      if (!d.layers.length) { d.newLayer(0); this.ui.refreshLayers(); }
+      d.active = 0; this.ui.refreshLayers();
+    }
+    const l = d.layers[d.active];
+    if (l.locked) { this.flashIcon('lock'); return null; }
+    if (!l.visible) { this.flashIcon('eye'); return null; }
+    return l;
+  }
+
+  private beginStroke(pr: Primary): boolean {
+    const l = this.targetLayer();
+    if (!l) { pr.mode = 'inert'; return false; }
+    this.ui.closePanels();
+    const set = this.set;
+    this.engine.begin(l, this.tool, this.brush, { size: set.size, opacity: set.opacity }, this.color, this.stabilize, this.view.s, pr.type === 'pen');
+    pr.mode = 'draw';
+    for (const q of pr.buf) this.engine.add(q);
+    pr.buf = [];
+    return true;
+  }
+  private endStroke() {
+    if (!this.engine.active) return;
+    const changed = this.engine.end();
+    if (changed && this.tool === 'brush') {
+      const h = hex(this.color);
+      if (this.recent[0] !== h) this.useColor(this.color, true);
+    }
+    this.doc.emit('pixels');
+    this.ui.refreshThumbs();
+    this.requestRender();
+  }
+
+  private bindInput() {
+    const c = this.canvas;
+    c.addEventListener('pointerdown', (e) => this.down(e));
+    c.addEventListener('pointermove', (e) => this.move(e));
+    c.addEventListener('pointerup', (e) => this.up(e, false));
+    c.addEventListener('pointercancel', (e) => this.up(e, true));
+    c.addEventListener('contextmenu', (e) => e.preventDefault());
+    document.addEventListener('contextmenu', (e) => e.preventDefault());
+    document.addEventListener('gesturestart', (e) => e.preventDefault());
+    document.addEventListener('dblclick', (e) => e.preventDefault());
+    document.addEventListener('touchmove', (e) => { if (e.touches.length > 1 || e.target === c) e.preventDefault(); }, { passive: false });
+    c.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const k = Math.exp(-e.deltaY * (e.ctrlKey ? 0.012 : e.deltaMode ? 0.05 : 0.0018));
+      this.view.zoomAt(k, e.clientX, e.clientY);
+      this.requestRender();
+    }, { passive: false });
+    addEventListener('keydown', (e) => this.key(e, true));
+    addEventListener('keyup', (e) => this.key(e, false));
+  }
+
+  private key(e: KeyboardEvent, down: boolean) {
+    if (e.code === 'Space') { this.space = down; e.preventDefault(); return; }
+    if (!down) return;
+    const mod = e.ctrlKey || e.metaKey;
+    const k = e.key.toLowerCase();
+    if (mod && k === 'z') { e.preventDefault(); e.shiftKey ? this.redo() : this.undo(); return; }
+    if (mod && k === 'y') { e.preventDefault(); this.redo(); return; }
+    if (mod && k === 's') { e.preventDefault(); this.ui.openExport(); return; }
+    if (mod) return;
+    if (k === 'b') this.setTool('brush');
+    else if (k === 'e') this.setTool('eraser');
+    else if (k === 's') this.setTool('smudge');
+    else if (k === '[' || k === ']') {
+      const s = this.set; s.size = clamp(s.size * (k === ']' ? 1.15 : 1 / 1.15), 1, 1000);
+      this.ui.refreshPads(); this.savePrefs();
+    } else if (k === 'escape') { this.ui.closePanels(); this.commitFloat(); this.endResize(); }
+    else if (k === 'enter') { this.commitFloat(); this.endResize(); }
+  }
+
+  private down(e: PointerEvent) {
+    const c = this.canvas;
+    if (e.pointerType === 'pen') { this.penSeen = true; this.penDownAt = e.timeStamp; }
+    // palm rejection: while a pen is in contact, ignore fingers entirely
+    if (e.pointerType === 'touch' && this.primary?.type === 'pen') return;
+    try { c.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+
+    if (e.pointerType === 'touch') {
+      this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY });
+      if (this.touches.size >= 2) { this.startGesture(e.timeStamp); return; }
+      if (this.gestureLock) return;
+    } else if (e.pointerType === 'pen') {
+      // a pen landing on the canvas wins over any resting palm
+      this.touches.clear(); this.gesture = null; this.gestureLock = false;
+      if (this.primary && this.primary.type === 'touch') this.dropPrimary(true);
+    }
+    if (this.primary) return;
+    if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 1) return;
+
+    const pr: Primary = { id: e.pointerId, type: e.pointerType, mode: 'pending', sx: e.clientX, sy: e.clientY, lx: e.clientX, ly: e.clientY, t0: e.timeStamp, moved: false, buf: [], timer: 0 };
+    this.primary = pr;
+    this.ui.closePanels(true);
+
+    if ((e.pointerType === 'mouse' && e.button === 1) || this.space) { pr.mode = 'pan'; return; }
+    if (e.altKey) { pr.mode = 'pick'; this.pickAt(e.clientX, e.clientY, true); return; }
+
+    // transform handles take priority
+    if (this.float) {
+      const hit = this.hitXform(e.clientX, e.clientY);
+      if (hit) {
+        pr.mode = 'xform';
+        const h = this.xformHandles();
+        this.xformGrab = { kind: hit, sx: e.clientX, sy: e.clientY, f0: { ...this.float }, c: h.ctr };
+        return;
+      }
+    }
+    if (this.resizeMode) {
+      const h = this.hitResize(e.clientX, e.clientY);
+      if (h) {
+        pr.mode = 'resize';
+        this.resizeDrag = { x0: 0, y0: 0, x1: this.doc.w, y1: this.doc.h, h };
+        return;
+      }
+    }
+    pr.buf.push(...this.coalesced(e));
+    pr.timer = window.setTimeout(() => {
+      if (this.primary === pr && pr.mode === 'pending' && !pr.moved) {
+        pr.mode = 'pick';
+        this.pickAt(pr.lx, pr.ly, true);
+      }
+    }, HOLD_MS);
+  }
+
+  private coalesced(e: PointerEvent): InPt[] {
+    const list = (e.getCoalescedEvents?.() ?? []) as PointerEvent[];
+    return (list.length ? list : [e]).map((x) => this.inPt(x));
+  }
+
+  private canDraw(pr: Primary) { return !(pr.type === 'touch' && this.penSeen); }
+
+  private move(e: PointerEvent) {
+    if (e.pointerType === 'touch' && this.touches.has(e.pointerId)) {
+      const t = this.touches.get(e.pointerId)!;
+      t.x = e.clientX; t.y = e.clientY;
+      if (this.gesture) { this.updateGesture(); return; }
+    }
+    const pr = this.primary;
+    if (!pr || pr.id !== e.pointerId) return;
+    const dx = e.clientX - pr.lx, dy = e.clientY - pr.ly;
+    pr.lx = e.clientX; pr.ly = e.clientY;
+    if (Math.hypot(e.clientX - pr.sx, e.clientY - pr.sy) > TAP_MOVE) pr.moved = true;
+    switch (pr.mode) {
+      case 'pending':
+        pr.buf.push(...this.coalesced(e));
+        if (pr.moved) {
+          clearTimeout(pr.timer);
+          if (!this.canDraw(pr)) { pr.mode = 'inert'; return; }
+          this.commitFloat(); this.endResize();
+          this.beginStroke(pr);
+        }
+        break;
+      case 'draw':
+        for (const q of this.coalesced(e)) this.engine.add(q);
+        break;
+      case 'pick': this.pickAt(e.clientX, e.clientY, false); break;
+      case 'pan': this.view.x += dx; this.view.y += dy; this.requestRender(); break;
+      case 'xform': this.dragXform(e.clientX, e.clientY); break;
+      case 'resize': this.dragResize(e.clientX, e.clientY); break;
+    }
+  }
+
+  private up(e: PointerEvent, cancelled: boolean) {
+    if (e.pointerType === 'touch' && this.touches.has(e.pointerId)) {
+      this.touches.delete(e.pointerId);
+      if (this.gesture) {
+        this.gesture.lifted = true;
+        if (this.touches.size === 0) this.finishGesture(e.timeStamp);
+        return;
+      }
+      if (this.touches.size === 0) this.gestureLock = false;
+    }
+    const pr = this.primary;
+    if (!pr || pr.id !== e.pointerId) return;
+    clearTimeout(pr.timer);
+    this.primary = null;
+    if (cancelled) { if (pr.mode === 'draw') { this.engine.cancel(); this.requestRender(); } this.ui.loupe(null); return; }
+    const dt = e.timeStamp - pr.t0;
+    switch (pr.mode) {
+      case 'pending':
+        if (!pr.moved && dt < TAP_MS && pr.type !== 'pen') this.tap(pr.sx, pr.sy);
+        else if (this.canDraw(pr)) {
+          // a short press: one dab
+          this.commitFloat(); this.endResize();
+          if (this.beginStroke(pr)) this.endStroke();
+        }
+        break;
+      case 'draw': this.endStroke(); break;
+      case 'pick': this.pickAt(e.clientX, e.clientY, false, true); break;
+      case 'xform': this.xformGrab = null; break;
+      case 'resize': {
+        const r = this.resizeDrag!; this.resizeDrag = null; this.ui.dimLabel(null);
+        this.applyResize(r.x0, r.y0, r.x1, r.y1);
+        break;
+      }
+    }
+    this.requestRender();
+  }
+
+  private dropPrimary(cancelStroke: boolean) {
+    const pr = this.primary;
+    if (!pr) return;
+    clearTimeout(pr.timer);
+    if (pr.mode === 'draw') { cancelStroke ? this.engine.cancel() : this.endStroke(); }
+    if (pr.mode === 'pick') this.ui.loupe(null);
+    if (pr.mode === 'resize') { this.resizeDrag = null; this.ui.dimLabel(null); }
+    this.primary = null;
+    this.requestRender();
+  }
+
+  private tap(x: number, y: number) {
+    const p = this.view.toDoc(x, y);
+    if (this.float) {
+      // a tap outside the floating box ends the transform
+      this.commitFloat();
+      return;
+    }
+    if (this.resizeMode) { this.endResize(); return; }
+    const i = this.layerAt(p.x, p.y);
+    if (i >= 0) this.startFloat(i);
+  }
+
+  // ---- eyedropper
+  private pickOld: RGB | null = null;
+  private pickAt(x: number, y: number, first: boolean, done = false) {
+    if (first) this.pickOld = { ...this.color };
+    const p = this.view.toDoc(x, y);
+    const c = this.sample(p.x, p.y);
+    if (c) this.color = c;
+    if (done) {
+      this.ui.loupe(null);
+      if (c) this.useColor(c, true);
+      return;
+    }
+    this.ui.loupe({ x, y: y - 70, now: this.color, old: this.pickOld! });
+    this.ui.refreshColor();
+  }
+
+  // ---- multi-finger gestures
+  private startGesture(t: number) {
+    // a second finger: whatever the first finger began is undone without a trace
+    if (this.primary && this.primary.type === 'touch') this.dropPrimary(true);
+    const ids = [...this.touches.keys()];
+    const a = this.touches.get(ids[0])!, b = this.touches.get(ids[1])!;
+    const max = Math.max(this.gesture?.max ?? 0, this.touches.size);
+    const keep = this.gesture;
+    this.gesture = {
+      a: ids[0], b: ids[1], view: { x: this.view.x, y: this.view.y, s: this.view.s, r: this.view.r },
+      mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, d: Math.hypot(b.x - a.x, b.y - a.y) || 1, ang: Math.atan2(b.y - a.y, b.x - a.x),
+      max, t0: keep?.t0 ?? t, moved: keep?.moved ?? false,
+    };
+  }
+  private updateGesture() {
+    const G = this.gesture!;
+    const a = this.touches.get(G.a), b = this.touches.get(G.b);
+    for (const t of this.touches.values()) if (Math.hypot(t.x - t.x0, t.y - t.y0) > 12) G.moved = true;
+    if (!a || !b || !G.moved || G.lifted) return;
+    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    const d = Math.hypot(b.x - a.x, b.y - a.y) || 1, ang = Math.atan2(b.y - a.y, b.x - a.x);
+    const v = this.view, v0 = G.view;
+    // doc point under the initial midpoint stays under the fingers
+    v.x = v0.x; v.y = v0.y; v.s = v0.s; v.r = v0.r;
+    const pd = v.toDoc(G.mid.x, G.mid.y);
+    v.s = Math.min(64, Math.max(0.03, v0.s * (d / G.d)));
+    let r = v0.r + (ang - G.ang);
+    const snapTo = Math.round(r / (Math.PI / 2)) * (Math.PI / 2);
+    if (Math.abs(r - snapTo) < 0.07) r = snapTo;
+    v.r = r;
+    const c = Math.cos(r), n = Math.sin(r);
+    v.x = mid.x - (pd.x * c - pd.y * n) * v.s;
+    v.y = mid.y - (pd.x * n + pd.y * c) * v.s;
+    this.requestRender();
+  }
+  private finishGesture(t: number) {
+    const G = this.gesture!;
+    this.gesture = null;
+    if (!G.moved && t - G.t0 < 450) {
+      if (G.max === 2) this.undo();
+      else if (G.max === 3) this.redo();
+      else if (G.max >= 4) this.ui.openExport();
+    }
+  }
+
+  // ---- transform dragging
+  private hitXform(x: number, y: number): string | null {
+    const h = this.xformHandles();
+    const near = (p: { x: number; y: number }, r = 22) => Math.hypot(p.x - x, p.y - y) < r;
+    if (near(h.rot)) return 'rot';
+    for (let i = 0; i < 4; i++) if (near(h.corners[i])) return 'c' + i;
+    for (let i = 0; i < 4; i++) if (near(h.edges[i], 18)) return 'e' + i;
+    // inside box?
+    const f = this.float!, m = this.floatMatrix(f).inverse();
+    const d = this.view.toDoc(x, y), p = m.transformPoint(new DOMPoint(d.x, d.y));
+    const b = f.box, pad = 14 / this.view.s;
+    if (p.x > b.x - pad && p.x < b.x + b.w + pad && p.y > b.y - pad && p.y < b.y + b.h + pad) return 'move';
+    return null;
+  }
+  private dragXform(x: number, y: number) {
+    const G = this.xformGrab!, f = this.float!, f0 = G.f0;
+    const c = G.c; // screen centre at grab time
+    if (G.kind === 'move') {
+      const a = this.view.toDoc(G.sx, G.sy), b = this.view.toDoc(x, y);
+      f.tx = f0.tx + b.x - a.x; f.ty = f0.ty + b.y - a.y;
+    } else if (G.kind === 'rot') {
+      let r = f0.rot + Math.atan2(y - c.y, x - c.x) - Math.atan2(G.sy - c.y, G.sx - c.x);
+      const sn = Math.round(r / (Math.PI / 4)) * (Math.PI / 4);
+      if (Math.abs(r - sn) < 0.05) r = sn;
+      f.rot = r;
+    } else if (G.kind[0] === 'c') {
+      const k = Math.hypot(x - c.x, y - c.y) / Math.max(1, Math.hypot(G.sx - c.x, G.sy - c.y));
+      f.sx = f0.sx * k; f.sy = f0.sy * k;
+    } else {
+      const i = +G.kind[1];
+      // project onto the box's local axis
+      const ax = i % 2 === 0 ? -Math.PI / 2 : 0;
+      const ang = f0.rot + ax + this.view.r;
+      const ux = Math.cos(ang), uy = Math.sin(ang);
+      const d0 = (G.sx - c.x) * ux + (G.sy - c.y) * uy, d1 = (x - c.x) * ux + (y - c.y) * uy;
+      const k = Math.abs(d0) > 2 ? d1 / d0 : 1;
+      if (i % 2 === 0) f.sy = f0.sy * k; else f.sx = f0.sx * k;
+    }
+    this.requestRender();
+  }
+
+  // ---- canvas size dragging
+  private hitResize(x: number, y: number): string | null {
+    const h = this.resizeHandles().handles;
+    let best: string | null = null, bd = 26;
+    for (const [k, p] of Object.entries(h)) { const d = Math.hypot(p.x - x, p.y - y); if (d < bd) { bd = d; best = k; } }
+    return best;
+  }
+  private dragResize(x: number, y: number) {
+    const r = this.resizeDrag!, p = this.view.toDoc(x, y), M = this.maxSide(), MIN = 16;
+    const h = r.h;
+    if (h.includes('w')) r.x0 = Math.round(clamp(p.x, r.x1 - M, r.x1 - MIN));
+    if (h.includes('e')) r.x1 = Math.round(clamp(p.x, r.x0 + MIN, r.x0 + M));
+    if (h.includes('n')) r.y0 = Math.round(clamp(p.y, r.y1 - M, r.y1 - MIN));
+    if (h.includes('s')) r.y1 = Math.round(clamp(p.y, r.y0 + MIN, r.y0 + M));
+    const W = r.x1 - r.x0, H = r.y1 - r.y0;
+    const txt = h.length === 2 ? `${W}\n${H}` : h === 'e' || h === 'w' ? `${W}` : `${H}`;
+    this.ui.dimLabel({ x: x + 26, y: y - 34, text: txt });
+    this.requestRender();
+  }
+}

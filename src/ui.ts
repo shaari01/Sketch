@@ -1,0 +1,574 @@
+// Text-free interface: tool column, colour drop, size/opacity pads and glass panels.
+import type { App } from './app';
+import { Layer, Cmd } from './doc';
+import { BRUSHES, GROUP_COUNT, brushesIn } from './brushes';
+import { previewStroke, Tool } from './stroke';
+import * as I from './icons';
+import { RGB, HSV, hsvToRgb, rgbToHsv, rgbStr, hex, parseHex, shade, clamp, makeCanvas, ctx2d, roundRgb } from './util';
+import { makePng, makeJpg, makePsd, makePdf, deliver } from './exporter';
+
+const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', html = '') => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (html) e.innerHTML = html;
+  return e;
+};
+const btn = (svg: string, cls = '') => { const b = el('button', 'ib ' + cls, svg); b.type = 'button'; return b; };
+
+/** Pointer helper that distinguishes a tap from a drag and from a long press. */
+function onTap(e: HTMLElement, tap: () => void, long?: () => void) {
+  let t0 = 0, x = 0, y = 0, timer = 0, fired = false;
+  e.addEventListener('pointerdown', (ev) => {
+    ev.stopPropagation(); t0 = ev.timeStamp; x = ev.clientX; y = ev.clientY; fired = false;
+    if (long) timer = window.setTimeout(() => { fired = true; long(); }, 500);
+  });
+  e.addEventListener('pointerup', (ev) => {
+    clearTimeout(timer);
+    if (!fired && Math.hypot(ev.clientX - x, ev.clientY - y) < 12 && ev.timeStamp - t0 < 700) tap();
+  });
+  e.addEventListener('pointercancel', () => clearTimeout(timer));
+}
+
+export class UI {
+  root = document.getElementById('ui')!;
+  private toolBtns = {} as Record<Tool, HTMLButtonElement>;
+  private layersBtn!: HTMLButtonElement;
+  private drop!: HTMLButtonElement;
+  private padH!: HTMLDivElement; private padV!: HTMLDivElement;
+  private num = el('div', 'num');
+  private preview = el('div');
+  private brushes = el('div', 'panel');
+  private colors = el('div', 'panel');
+  private layers = el('div', 'panel');
+  private exp = el('div', 'panel');
+  private scrim = el('div');
+  private toastEl = el('div');
+  private loupeEl = el('div');
+  private dim = el('div', 'num');
+  private group = 0;
+  private hsv: HSV;
+  private base: RGB;
+  private menuFor: Layer | 'bg' | null = null;
+
+  constructor(private app: App) {
+    this.hsv = rgbToHsv(app.color);
+    this.base = { ...app.color };
+    this.buildTools();
+    this.buildPads();
+    this.buildBrushes();
+    this.buildColors();
+    this.buildLayers();
+    this.buildExport();
+    this.preview.id = 'preview';
+    this.toastEl.id = 'toast';
+    this.loupeEl.id = 'loupe'; this.loupeEl.innerHTML = '<div></div><div></div>';
+    this.root.append(this.num, this.preview, this.toastEl, this.loupeEl, this.dim);
+    this.refreshTools(); this.refreshColor(); this.refreshPads();
+  }
+
+  // ---------------------------------------------------------------- tools
+  private buildTools() {
+    const col = el('div', 'tools');
+    this.layersBtn = btn(I.iconLayers());
+    onTap(this.layersBtn, () => this.togglePanel(this.layers, () => this.refreshLayers()));
+    col.append(this.layersBtn, el('div', 'sep'));
+    const mk: [Tool, string][] = [['brush', I.iconBrush()], ['eraser', I.iconEraser()], ['smudge', I.iconSmudge()]];
+    for (const [t, svg] of mk) {
+      const b = btn(svg);
+      onTap(b, () => this.app.setTool(t));
+      this.toolBtns[t] = b; col.append(b);
+    }
+    this.drop = btn(''); this.drop.id = 'drop';
+    onTap(this.drop, () => this.togglePanel(this.colors, () => this.drawWheel()));
+    this.root.append(col, this.drop);
+  }
+  refreshTools() {
+    for (const t of Object.keys(this.toolBtns) as Tool[]) this.toolBtns[t].classList.toggle('on', t === this.app.tool);
+    this.refreshPads();
+    if (this.brushes.classList.contains('open')) this.showGroup(this.app.brush.group);
+  }
+
+  private togglePanel(p: HTMLElement, onOpen?: () => void) {
+    this.app.commitFloat();
+    const open = !p.classList.contains('open');
+    this.closePanels();
+    if (open) { p.classList.add('open'); onOpen?.(); }
+    this.layersBtn.classList.toggle('on', this.layers.classList.contains('open'));
+  }
+  toggleBrushes() { this.togglePanel(this.brushes, () => this.showGroup(this.app.brush.group)); }
+  closePanels(soft = false) {
+    for (const p of soft ? [this.brushes, this.colors, this.exp] : [this.brushes, this.colors, this.layers, this.exp]) p.classList.remove('open');
+    this.scrim.classList.remove('open');
+    this.layersBtn?.classList.toggle('on', this.layers.classList.contains('open'));
+    if (!soft) this.menuFor = null;
+  }
+
+  // ---------------------------------------------------------------- feedback
+  toast(kind: 'undo' | 'redo' | 'lock' | 'eye') {
+    const t = this.toastEl;
+    t.innerHTML = kind === 'undo' ? I.iconArrow(false) : kind === 'redo' ? I.iconArrow(true) : kind === 'lock' ? I.iconLock(true) : I.iconEye(false);
+    t.classList.remove('show'); void t.offsetWidth; t.classList.add('show');
+  }
+  loupe(o: { x: number; y: number; now: RGB; old: RGB } | null) {
+    const l = this.loupeEl;
+    if (!o) { l.classList.remove('show'); return; }
+    l.classList.add('show');
+    l.style.left = o.x + 'px'; l.style.top = Math.max(50, o.y) + 'px';
+    (l.children[0] as HTMLElement).style.background = rgbStr(o.now);
+    (l.children[1] as HTMLElement).style.background = rgbStr(o.old);
+  }
+  dimLabel(o: { x: number; y: number; text: string } | null) {
+    if (!o) { this.dim.classList.remove('show'); return; }
+    this.dim.textContent = o.text;
+    this.dim.style.left = clamp(o.x, 4, innerWidth - 70) + 'px';
+    this.dim.style.top = clamp(o.y, 4, innerHeight - 50) + 'px';
+    this.dim.classList.add('show');
+  }
+
+  // ---------------------------------------------------------------- size / opacity pads
+  private buildPads() {
+    const box = el('div', 'pads');
+    this.padH = el('div', 'pad h', '<div class="fill"></div><div class="gloss"></div>') as HTMLDivElement;
+    this.padV = el('div', 'pad v', '<div class="fill"></div><div class="gloss"></div>') as HTMLDivElement;
+    box.append(this.padH, this.padV);
+    this.root.append(box);
+    const SMAX = 600;
+    const toV = (s: number) => Math.log(s) / Math.log(SMAX), fromV = (v: number) => Math.exp(clamp(v) * Math.log(SMAX));
+    const drag = (pad: HTMLElement, f: (dx: number, dy: number) => void) => {
+      let lx = 0, ly = 0, on = false;
+      pad.addEventListener('pointerdown', (e) => { e.stopPropagation(); on = true; lx = e.clientX; ly = e.clientY; pad.setPointerCapture(e.pointerId); this.app.commitFloat(); this.closePanels(true); this.showPreview(pad === this.padV); });
+      pad.addEventListener('pointermove', (e) => { if (!on) return; f(e.clientX - lx, e.clientY - ly); lx = e.clientX; ly = e.clientY; this.refreshPads(); this.showPreview(pad === this.padV); });
+      const end = () => { if (!on) return; on = false; this.preview.classList.remove('show'); this.num.classList.remove('show'); this.app.savePrefs(); this.rememberBrushSettings(); };
+      pad.addEventListener('pointerup', end); pad.addEventListener('pointercancel', end);
+    };
+    // horizontal: drag right → more transparent (as specified), left → stronger
+    drag(this.padH, (dx) => { const s = this.app.set; s.opacity = clamp(s.opacity - dx / 160, 0.01, 1); });
+    // vertical: drag up → bigger
+    drag(this.padV, (_dx, dy) => { const s = this.app.set; s.size = Math.round(fromV(toV(s.size) - dy / 230) * 10) / 10; s.size = clamp(s.size, 1, SMAX); });
+    (this as any).toV = toV;
+  }
+  refreshPads() {
+    const s = this.app.set, toV = (this as any).toV as (n: number) => number;
+    (this.padH.firstElementChild as HTMLElement).style.width = `calc(${s.opacity * 100}% - 6px)`;
+    (this.padV.firstElementChild as HTMLElement).style.height = `calc(${clamp(toV(s.size)) * 100}% - 6px)`;
+  }
+  private showPreview(size: boolean) {
+    const s = this.app.set, app = this.app;
+    const d = Math.max(4, s.size * app.view.s);
+    const p = this.preview;
+    p.style.width = p.style.height = d + 'px';
+    p.style.left = innerWidth / 2 + 'px'; p.style.top = innerHeight / 2 + 'px';
+    const col = app.tool === 'eraser' ? 'rgba(255,255,255,0)' : rgbStr(app.color, s.opacity);
+    p.style.background = col;
+    p.classList.add('show');
+    const n = this.num;
+    n.textContent = size ? String(Math.round(s.size)) : String(Math.round(s.opacity * 100));
+    const r = (size ? this.padV : this.padH).getBoundingClientRect();
+    n.style.left = r.right + 10 + 'px'; n.style.top = r.top + (size ? r.height / 2 - 12 : 2) + 'px';
+    n.classList.add('show');
+  }
+
+  // ---------------------------------------------------------------- brush library
+  private groupBtns: HTMLButtonElement[] = [];
+  private blist = el('div', 'blist');
+  private previews = new Map<number, HTMLCanvasElement>();
+  private knob = el('div', 'knob');
+  private buildBrushes() {
+    const b = this.brushes; b.id = 'brushes';
+    const stab = el('div', 'stab');
+    const track = el('div', 'track', '<div class="rail"></div>');
+    track.append(this.knob);
+    stab.append(el('span', '', I.iconShaky()), track, el('span', '', I.iconSteady()));
+    const setStab = (e: PointerEvent) => {
+      const r = track.getBoundingClientRect();
+      this.app.stabilize = clamp((e.clientX - r.left) / r.width);
+      this.knob.style.left = this.app.stabilize * 100 + '%';
+    };
+    track.addEventListener('pointerdown', (e) => { e.stopPropagation(); track.setPointerCapture(e.pointerId); setStab(e); });
+    track.addEventListener('pointermove', (e) => { if (track.hasPointerCapture(e.pointerId)) setStab(e); });
+    track.addEventListener('pointerup', () => this.app.savePrefs());
+    this.knob.style.left = this.app.stabilize * 100 + '%';
+
+    const body = el('div', 'bbody');
+    const groups = el('div', 'groups');
+    for (let g = 0; g < GROUP_COUNT; g++) {
+      const gb = btn(I.iconGroup(g));
+      onTap(gb, () => this.showGroup(g));
+      this.groupBtns.push(gb); groups.append(gb);
+    }
+    body.append(groups, this.blist);
+    b.append(stab, body);
+    b.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.root.append(b);
+  }
+  private renderToken = 0;
+  private showGroup(g: number) {
+    this.group = g;
+    this.groupBtns.forEach((b, i) => b.classList.toggle('on', i === g));
+    const list = brushesIn(g), sel = this.app.set.brush;
+    this.blist.replaceChildren();
+    const token = ++this.renderToken;
+    const dpr = Math.min(2, devicePixelRatio || 1);
+    const W = Math.max(200, this.blist.clientWidth || 280), H = 58;
+    const pending: [HTMLCanvasElement, number][] = [];
+    for (const br of list) {
+      let c = this.previews.get(br.id);
+      if (!c) {
+        c = makeCanvas(W * dpr, H * dpr);
+        c.dataset.todo = '1';
+        this.previews.set(br.id, c);
+        const id = br.id;
+        onTap(c, () => this.pickBrush(id));
+      }
+      c.classList.toggle('sel', br.id === sel);
+      if (c.dataset.todo) pending.push([c, br.id]);
+      this.blist.append(c);
+    }
+    const work = () => {
+      if (token !== this.renderToken) return;
+      const t = performance.now();
+      while (pending.length && performance.now() - t < 14) {
+        const [c, id] = pending.shift()!;
+        const g2 = ctx2d(c); g2.clearRect(0, 0, c.width, c.height);
+        previewStroke(g2, c.width, c.height, BRUSHES[id], { r: 244, g: 244, b: 246 }, undefined);
+        delete c.dataset.todo;
+      }
+      if (pending.length) requestAnimationFrame(work);
+    };
+    requestAnimationFrame(work);
+    const selEl = this.previews.get(sel);
+    if (selEl && list.some((b) => b.id === sel)) requestAnimationFrame(() => selEl.scrollIntoView({ block: 'nearest' }));
+  }
+  private rememberBrushSettings() {
+    const s = this.app.set as any;
+    s.mem ??= {};
+    s.mem[s.brush] = [s.size, s.opacity];
+  }
+  private pickBrush(id: number) {
+    const s = this.app.set as any;
+    this.rememberBrushSettings();
+    s.brush = id;
+    const m = s.mem?.[id];
+    if (m) { s.size = m[0]; s.opacity = m[1]; }
+    else if (this.app.tool === 'brush') { s.size = BRUSHES[id].size; s.opacity = BRUSHES[id].opacity; }
+    this.app.savePrefs();
+    this.refreshPads();
+    for (const [bid, c] of this.previews) c.classList.toggle('sel', bid === id);
+  }
+
+  // ---------------------------------------------------------------- colours
+  private wheel = makeCanvas(1, 1);
+  private shadesRow = el('div', 'swrow');
+  private recentRow = el('div', 'swrow recent');
+  private buildColors() {
+    const p = this.colors; p.id = 'colors';
+    this.wheel.className = 'wheel';
+    p.append(this.wheel, this.shadesRow, this.recentRow);
+    p.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.root.append(p);
+    let mode: 'ring' | 'sv' | null = null;
+    const pick = (e: PointerEvent, start = false) => {
+      const r = this.wheel.getBoundingClientRect();
+      const x = e.clientX - r.left - r.width / 2, y = e.clientY - r.top - r.height / 2;
+      const R = r.width / 2, d = Math.hypot(x, y), half = (R * 0.8 * Math.SQRT1_2) * 0.96;
+      if (start) mode = d > R * 0.8 ? 'ring' : Math.abs(x) <= half + 6 && Math.abs(y) <= half + 6 ? 'sv' : null;
+      if (mode === 'ring') this.hsv.h = ((Math.atan2(y, x) * 180) / Math.PI + 450) % 360;
+      else if (mode === 'sv') { this.hsv.s = clamp((x + half) / (2 * half)); this.hsv.v = clamp(1 - (y + half) / (2 * half)); }
+      else return;
+      this.base = hsvToRgb(this.hsv.h, this.hsv.s, this.hsv.v);
+      this.app.useColor(this.base);
+      this.drawWheel();
+    };
+    this.wheel.addEventListener('pointerdown', (e) => { this.wheel.setPointerCapture(e.pointerId); pick(e, true); });
+    this.wheel.addEventListener('pointermove', (e) => { if (this.wheel.hasPointerCapture(e.pointerId)) pick(e); });
+    this.wheel.addEventListener('pointerup', () => { mode = null; this.app.useColor(this.app.color, true); });
+  }
+  private drawWheel() {
+    const dpr = Math.min(3, devicePixelRatio || 1), S = 236 * dpr;
+    const c = this.wheel;
+    if (c.width !== S) { c.width = c.height = S; }
+    const g = ctx2d(c), R = S / 2, rin = R * 0.8;
+    g.clearRect(0, 0, S, S);
+    // hue ring with a bevel
+    const cg = (g as any).createConicGradient ? g.createConicGradient(-Math.PI / 2, R, R) : null;
+    if (cg) {
+      for (let i = 0; i <= 12; i++) cg.addColorStop(i / 12, rgbStr(hsvToRgb(i * 30, 1, 1)));
+      g.fillStyle = cg;
+      g.beginPath(); g.arc(R, R, R - 2 * dpr, 0, Math.PI * 2); g.arc(R, R, rin, 0, Math.PI * 2, true); g.fill();
+    } else {
+      for (let a = 0; a < 360; a += 2) {
+        g.fillStyle = rgbStr(hsvToRgb(a, 1, 1));
+        g.beginPath(); g.arc(R, R, R - 2 * dpr, ((a - 91) * Math.PI) / 180, ((a - 88) * Math.PI) / 180); g.arc(R, R, rin, ((a - 88) * Math.PI) / 180, ((a - 91) * Math.PI) / 180, true); g.fill();
+      }
+    }
+    const bevel = g.createRadialGradient(R, R * 0.7, rin * 0.6, R, R, R);
+    bevel.addColorStop(0.7, 'rgba(255,255,255,0)'); bevel.addColorStop(0.86, 'rgba(255,255,255,.22)'); bevel.addColorStop(1, 'rgba(0,0,0,.28)');
+    g.fillStyle = bevel; g.beginPath(); g.arc(R, R, R - 2 * dpr, 0, Math.PI * 2); g.arc(R, R, rin, 0, Math.PI * 2, true); g.fill();
+    // SV square
+    const half = rin * Math.SQRT1_2 * 0.96, x0 = R - half, y0 = R - half, w = half * 2;
+    g.fillStyle = rgbStr(hsvToRgb(this.hsv.h, 1, 1)); g.fillRect(x0, y0, w, w);
+    let gr = g.createLinearGradient(x0, 0, x0 + w, 0); gr.addColorStop(0, '#fff'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr; g.fillRect(x0, y0, w, w);
+    gr = g.createLinearGradient(0, y0, 0, y0 + w); gr.addColorStop(0, 'rgba(0,0,0,0)'); gr.addColorStop(1, '#000');
+    g.fillStyle = gr; g.fillRect(x0, y0, w, w);
+    g.strokeStyle = 'rgba(255,255,255,.15)'; g.lineWidth = dpr; g.strokeRect(x0, y0, w, w);
+    // markers
+    const ring = (x: number, y: number, col: string) => {
+      g.save(); g.shadowColor = 'rgba(0,0,0,.6)'; g.shadowBlur = 4 * dpr;
+      g.lineWidth = 3 * dpr; g.strokeStyle = '#fff'; g.fillStyle = col;
+      g.beginPath(); g.arc(x, y, 8 * dpr, 0, Math.PI * 2); g.fill(); g.stroke(); g.restore();
+    };
+    const ha = ((this.hsv.h - 90) * Math.PI) / 180, hr = (R - 2 * dpr + rin) / 2;
+    ring(R + Math.cos(ha) * hr, R + Math.sin(ha) * hr, rgbStr(hsvToRgb(this.hsv.h, 1, 1)));
+    ring(x0 + this.hsv.s * w, y0 + (1 - this.hsv.v) * w, rgbStr(this.base));
+    this.drawSwatches();
+  }
+  private drawSwatches() {
+    const cur = hex(this.app.color);
+    this.shadesRow.replaceChildren();
+    for (const t of [0.82, 0.62, 0.42, 0.22, 0, -0.22, -0.42, -0.62, -0.82]) {
+      const c = roundRgb(shade(this.base, t)), h = hex(c);
+      const s = el('div', 'sw' + (h === cur ? ' sel' : ''));
+      s.style.background = h;
+      onTap(s, () => { this.app.useColor(c, true); this.drawSwatches(); });
+      this.shadesRow.append(s);
+    }
+    this.recentRow.replaceChildren();
+    for (const h of this.app.recent) {
+      const s = el('div', 'sw' + (h === cur ? ' sel' : ''));
+      s.style.background = h;
+      onTap(s, () => { const c = parseHex(h); this.base = c; this.hsv = rgbToHsv(c); this.app.useColor(c); this.drawWheel(); });
+      this.recentRow.append(s);
+    }
+  }
+  refreshColor() {
+    this.drop.innerHTML = I.iconDrop(this.app.color);
+    this.padH.style.setProperty('--c', rgbStr(this.app.color));
+    this.padH.style.setProperty('--c0', rgbStr(this.app.color, 0.25));
+    if (this.colors.classList.contains('open')) this.drawSwatches();
+  }
+
+  // ---------------------------------------------------------------- layers
+  private llist = el('div', 'llist');
+  private plusBtn = btn(I.iconPlus());
+  private thumbs = new Map<Layer, { c: HTMLCanvasElement; v: number }>();
+  private buildLayers() {
+    const p = this.layers; p.id = 'layers';
+    const head = el('div', 'head');
+    onTap(this.plusBtn, () => this.addLayer());
+    head.append(this.plusBtn);
+    p.append(head, this.llist);
+    p.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.root.append(p);
+  }
+  private thumbSize() {
+    const d = this.app.doc, H = 54, W = clamp((d.w / d.h) * H, 30, 110);
+    return { W, H };
+  }
+  private thumbFor(l: Layer) {
+    const { W, H } = this.thumbSize(), dpr = Math.min(2, devicePixelRatio || 1);
+    let t = this.thumbs.get(l);
+    if (!t || t.c.width !== Math.round(W * dpr)) { t = { c: makeCanvas(W * dpr, H * dpr), v: -1 }; this.thumbs.set(l, t); }
+    if (t.v !== l.version) {
+      const g = ctx2d(t.c);
+      g.fillStyle = '#fff'; g.fillRect(0, 0, t.c.width, t.c.height);
+      // light checker so transparent areas read as transparent
+      g.fillStyle = '#e4e4e8';
+      const q = 6 * dpr;
+      for (let y = 0; y < t.c.height; y += q) for (let x = (y / q) % 2 ? q : 0; x < t.c.width; x += q * 2) g.fillRect(x, y, q, q);
+      g.imageSmoothingQuality = 'high';
+      g.drawImage(l.canvas, 0, 0, t.c.width, t.c.height);
+      t.v = l.version;
+    }
+    t.c.style.width = W + 'px'; t.c.style.height = H + 'px';
+    return t.c;
+  }
+  private thumbTimer = 0;
+  refreshThumbs() {
+    if (!this.layers.classList.contains('open')) return;
+    clearTimeout(this.thumbTimer);
+    this.thumbTimer = window.setTimeout(() => this.app.doc.layers.forEach((l) => this.thumbFor(l)), 120);
+  }
+  refreshLayers() {
+    const doc = this.app.doc;
+    this.plusBtn.classList.toggle('dim', doc.layers.length >= doc.maxLayers());
+    if (!this.layers.classList.contains('open')) return;
+    this.llist.replaceChildren();
+    for (let i = doc.layers.length - 1; i >= 0; i--) {
+      const l = doc.layers[i];
+      const row = el('div', 'lrow' + (i === doc.active ? ' sel' : '') + (l.visible ? '' : ' hidden'));
+      row.append(this.thumbFor(l));
+      const badges = el('div', 'badges');
+      if (!l.visible) badges.insertAdjacentHTML('beforeend', I.iconEye(false));
+      if (l.locked) badges.insertAdjacentHTML('beforeend', I.iconLock(true));
+      row.append(badges);
+      this.rowEvents(row, l);
+      this.llist.append(row);
+      if (this.menuFor === l) this.llist.append(this.layerMenu(l));
+    }
+    // background
+    const bg = el('div', 'lrow bg' + (doc.active === -1 ? ' sel' : '') + (doc.bgVisible ? '' : ' hidden'));
+    const { W, H } = this.thumbSize();
+    const sw = el('canvas') as HTMLCanvasElement;
+    sw.width = W; sw.height = H; sw.style.width = W + 'px'; sw.style.height = H + 'px';
+    const g = ctx2d(sw); g.fillStyle = doc.bgColor; g.fillRect(0, 0, W, H);
+    bg.append(sw);
+    const bd = el('div', 'badges');
+    if (!doc.bgVisible) bd.insertAdjacentHTML('beforeend', I.iconEye(false));
+    bg.append(bd);
+    onTap(bg, () => {
+      this.app.commitFloat();
+      if (doc.active === -1) { this.menuFor = this.menuFor === 'bg' ? null : 'bg'; }
+      else { doc.active = -1; this.menuFor = null; this.app.startResize(); }
+      this.refreshLayers();
+    });
+    this.llist.append(bg);
+    if (this.menuFor === 'bg') this.llist.append(this.bgMenu());
+  }
+  private rowEvents(row: HTMLElement, l: Layer) {
+    const app = this.app, doc = app.doc;
+    let y0 = 0, dragging = false, id = -1, moved = false;
+    row.addEventListener('pointerdown', (e) => {
+      e.stopPropagation(); y0 = e.clientY; dragging = false; moved = false; id = e.pointerId;
+      row.setPointerCapture(e.pointerId);
+    });
+    row.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== id || !row.hasPointerCapture(id)) return;
+      const dy = e.clientY - y0;
+      if (!dragging && Math.abs(dy) > 8) { dragging = true; moved = true; row.classList.add('drag'); }
+      if (dragging) row.style.transform = `translateY(${dy}px)`;
+    });
+    const end = (e: PointerEvent) => {
+      if (e.pointerId !== id) return;
+      id = -1;
+      if (!moved) {
+        app.commitFloat(); app.endResize();
+        const i = doc.indexOf(l);
+        if (doc.active === i) this.menuFor = this.menuFor === l ? null : l;
+        else { doc.active = i; this.menuFor = null; }
+        this.refreshLayers();
+        return;
+      }
+      // drop: count rows whose centre lies above the dragged row's centre
+      const rect = row.getBoundingClientRect(), cy = rect.top + rect.height / 2;
+      const rows = [...this.llist.querySelectorAll('.lrow:not(.bg)')].filter((r) => r !== row);
+      let above = 0;
+      for (const r of rows) { const b = r.getBoundingClientRect(); if (b.top + b.height / 2 < cy) above++; }
+      const from = doc.indexOf(l), to = clamp(doc.layers.length - 1 - above, 0, doc.layers.length - 1);
+      row.classList.remove('drag'); row.style.transform = '';
+      if (from !== to) this.moveLayer(from, to);
+      else this.refreshLayers();
+    };
+    row.addEventListener('pointerup', end);
+    row.addEventListener('pointercancel', end);
+  }
+  private layerMenu(l: Layer) {
+    const app = this.app, doc = app.doc;
+    const m = el('div', 'lmenu');
+    const dup = btn(I.iconDuplicate()); onTap(dup, () => this.duplicate(l));
+    const eye = btn(I.iconEye(l.visible)); onTap(eye, () => { l.visible = !l.visible; doc.emit('layers'); this.refreshLayers(); });
+    const lock = btn(I.iconLock(l.locked)); onTap(lock, () => { l.locked = !l.locked; doc.emit('layers'); this.refreshLayers(); });
+    const del = btn(I.iconTrash()); onTap(del, () => this.deleteLayer(l));
+    if (doc.layers.length >= doc.maxLayers()) dup.classList.add('dim');
+    m.append(dup, eye, lock, del);
+    return m;
+  }
+  private bgMenu() {
+    const doc = this.app.doc;
+    const m = el('div', 'lmenu');
+    const eye = btn(I.iconEye(doc.bgVisible)); onTap(eye, () => { doc.bgVisible = !doc.bgVisible; doc.emit('layers'); this.refreshLayers(); });
+    const fill = btn(I.iconFill(this.app.color));
+    onTap(fill, () => {
+      const before = doc.bgColor, after = hex(this.app.color);
+      const apply = (c: string) => { doc.bgColor = c; doc.emit('layers'); this.refreshLayers(); };
+      apply(after);
+      this.app.history.push({ bytes: 0, undo: () => apply(before), redo: () => apply(after) });
+    });
+    m.append(eye, fill);
+    return m;
+  }
+
+  // ---- layer operations (all undoable)
+  private push(c: Cmd) { this.app.history.push(c); }
+  addLayer() {
+    const app = this.app, doc = app.doc;
+    app.commitFloat(); app.endResize();
+    const l = doc.newLayer(doc.active + 1);
+    if (!l) { this.plusBtn.classList.remove('flash'); void this.plusBtn.offsetWidth; this.plusBtn.classList.add('flash'); return; }
+    const i = doc.indexOf(l);
+    this.push({ bytes: 0, undo: () => { doc.layers.splice(doc.indexOf(l), 1); doc.active = Math.min(i - 1, doc.layers.length - 1); doc.emit('layers'); }, redo: () => { doc.layers.splice(i, 0, l); doc.active = i; doc.emit('layers'); } });
+    this.menuFor = null;
+    doc.emit('layers'); this.refreshLayers();
+  }
+  private duplicate(src: Layer) {
+    const doc = this.app.doc;
+    const i = doc.indexOf(src);
+    const l = doc.newLayer(i + 1);
+    if (!l) return;
+    l.ctx.drawImage(src.canvas, 0, 0); l.opacity = src.opacity; l.touch();
+    this.push({ bytes: 0, undo: () => { doc.layers.splice(doc.indexOf(l), 1); doc.active = i; doc.emit('layers'); }, redo: () => { doc.layers.splice(i + 1, 0, l); doc.active = i + 1; doc.emit('layers'); } });
+    this.menuFor = null;
+    doc.emit('layers'); this.refreshLayers();
+  }
+  private deleteLayer(l: Layer) {
+    const doc = this.app.doc;
+    const i = doc.indexOf(l);
+    doc.layers.splice(i, 1);
+    const added = doc.layers.length ? null : doc.newLayer(0);
+    doc.active = Math.min(i, doc.layers.length - 1);
+    this.push({
+      bytes: 0,
+      undo: () => { if (added) doc.layers.splice(doc.indexOf(added), 1); doc.layers.splice(i, 0, l); doc.active = i; doc.emit('layers'); },
+      redo: () => { doc.layers.splice(doc.indexOf(l), 1); if (added) doc.layers.push(added); doc.active = Math.min(i, doc.layers.length - 1); doc.emit('layers'); },
+    });
+    this.menuFor = null;
+    doc.emit('layers'); this.refreshLayers();
+  }
+  private moveLayer(from: number, to: number) {
+    const doc = this.app.doc;
+    const mv = (a: number, b: number) => { const [l] = doc.layers.splice(a, 1); doc.layers.splice(b, 0, l); doc.active = b; doc.emit('layers'); };
+    mv(from, to);
+    this.push({ bytes: 0, undo: () => mv(to, from), redo: () => mv(from, to) });
+    this.refreshLayers();
+  }
+
+  // ---------------------------------------------------------------- export (four-finger tap / Ctrl+S)
+  private buildExport() {
+    const p = this.exp; p.id = 'export';
+    this.scrim.id = 'scrim';
+    onTap(this.scrim, () => this.closePanels());
+    const run = (b: HTMLButtonElement, make: () => Promise<File>, original: string) => async () => {
+      if (b.classList.contains('busy')) return;
+      b.classList.add('busy');
+      try {
+        const f = await make();
+        const r = await deliver(f);
+        if (r === 'retry') {
+          // the share sheet needs a fresh tap after a long encode
+          b.innerHTML = I.iconShare();
+          b.classList.remove('busy');
+          const again = async () => { b.removeEventListener('click', again); await deliver(f); b.innerHTML = original; this.closePanels(); };
+          b.addEventListener('click', again);
+          return;
+        }
+        this.closePanels();
+      } catch (e) { console.error(e); }
+      b.classList.remove('busy');
+    };
+    const doc = () => this.app.doc;
+    const imgSvg = I.iconImage(), psdSvg = I.iconPsd(), pdfSvg = I.iconPdf();
+    const png = btn(imgSvg), psd = btn(psdSvg), pdf = btn(pdfSvg);
+    onTap(png, run(png, () => makePng(doc()), imgSvg), run(png, () => makeJpg(doc()), imgSvg));
+    onTap(psd, run(psd, () => makePsd(doc()), psdSvg));
+    onTap(pdf, run(pdf, () => makePdf(doc()), pdfSvg));
+    p.append(png, psd, pdf);
+    p.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.root.append(this.scrim, p);
+  }
+  openExport() {
+    this.app.commitFloat();
+    this.closePanels();
+    this.scrim.classList.add('open');
+    this.exp.classList.add('open');
+  }
+}
