@@ -125,32 +125,53 @@ export class UI {
     this.dim.classList.add('show');
   }
 
-  // ---------------------------------------------------------------- size / opacity pads
+  // ---------------------------------------------------------------- size / opacity knobs (L shape, no visible track)
+  // Vertical: a small grey ball rising from the bottom-left corner → bigger brush.
+  // Horizontal: a small grey square sliding right from the corner → more transparent.
+  private guideH = el('div', 'guide h');
+  private guideV = el('div', 'guide v');
   private buildPads() {
-    const box = el('div', 'pads');
-    this.padH = el('div', 'pad h', '<div class="fill"></div><div class="gloss"></div>') as HTMLDivElement;
-    this.padV = el('div', 'pad v', '<div class="fill"></div><div class="gloss"></div>') as HTMLDivElement;
-    box.append(this.padH, this.padV);
-    this.root.append(box);
+    this.padV = el('div', 'knob2 ball') as HTMLDivElement;
+    this.padH = el('div', 'knob2 cube') as HTMLDivElement;
+    this.root.append(this.guideH, this.guideV, this.padV, this.padH);
     const SMAX = 600;
     const toV = (s: number) => Math.log(s) / Math.log(SMAX), fromV = (v: number) => Math.exp(clamp(v) * Math.log(SMAX));
-    const drag = (pad: HTMLElement, f: (dx: number, dy: number) => void) => {
-      let lx = 0, ly = 0, on = false;
-      pad.addEventListener('pointerdown', (e) => { e.stopPropagation(); on = true; lx = e.clientX; ly = e.clientY; pad.setPointerCapture(e.pointerId); this.app.commitFloat(); this.closePanels(true); this.showPreview(pad === this.padV); });
-      pad.addEventListener('pointermove', (e) => { if (!on) return; f(e.clientX - lx, e.clientY - ly); lx = e.clientX; ly = e.clientY; this.refreshPads(); this.showPreview(pad === this.padV); });
-      const end = () => { if (!on) return; on = false; this.preview.classList.remove('show'); this.num.classList.remove('show'); this.app.savePrefs(); this.rememberBrushSettings(); };
-      pad.addEventListener('pointerup', end); pad.addEventListener('pointercancel', end);
+    const len = () => Math.max(110, Math.min(190, innerHeight * 0.24));
+    const drag = (k: HTMLElement, isSize: boolean, f: (d: number) => void) => {
+      let last = 0, on = false;
+      k.addEventListener('pointerdown', (e) => {
+        e.stopPropagation(); on = true; last = isSize ? e.clientY : e.clientX;
+        k.setPointerCapture(e.pointerId); k.classList.add('on');
+        (isSize ? this.guideV : this.guideH).classList.add('show');
+        this.app.commitFloat(); this.closePanels(true); this.showPreview(isSize);
+      });
+      k.addEventListener('pointermove', (e) => {
+        if (!on) return;
+        const c = isSize ? e.clientY : e.clientX;
+        f((c - last) / len()); last = c;
+        this.refreshPads(); this.showPreview(isSize);
+      });
+      const end = () => {
+        if (!on) return; on = false; k.classList.remove('on');
+        this.guideV.classList.remove('show'); this.guideH.classList.remove('show');
+        this.preview.classList.remove('show'); this.num.classList.remove('show');
+        this.app.savePrefs(); this.rememberBrushSettings();
+      };
+      k.addEventListener('pointerup', end); k.addEventListener('pointercancel', end);
     };
-    // horizontal: drag right → more transparent (as specified), left → stronger
-    drag(this.padH, (dx) => { const s = this.app.set; s.opacity = clamp(s.opacity - dx / 160, 0.01, 1); });
-    // vertical: drag up → bigger
-    drag(this.padV, (_dx, dy) => { const s = this.app.set; s.size = Math.round(fromV(toV(s.size) - dy / 230) * 10) / 10; s.size = clamp(s.size, 1, SMAX); });
-    (this as any).toV = toV;
+    // up → bigger (screen y decreases)
+    drag(this.padV, true, (d) => { const s = this.app.set; s.size = clamp(Math.round(fromV(toV(s.size) - d) * 10) / 10, 1, SMAX); });
+    // right → more transparent
+    drag(this.padH, false, (d) => { const s = this.app.set; s.opacity = clamp(s.opacity - d * 0.99, 0.01, 1); });
+    (this as any).toV = toV; (this as any).len = len;
+    addEventListener('resize', () => this.refreshPads());
   }
   refreshPads() {
-    const s = this.app.set, toV = (this as any).toV as (n: number) => number;
-    (this.padH.firstElementChild as HTMLElement).style.width = `calc(${s.opacity * 100}% - 6px)`;
-    (this.padV.firstElementChild as HTMLElement).style.height = `calc(${clamp(toV(s.size)) * 100}% - 6px)`;
+    const s = this.app.set, toV = (this as any).toV as (n: number) => number, L = (this as any).len() as number;
+    const st = this.root.style;
+    st.setProperty('--L', L + 'px');
+    st.setProperty('--tv', String(clamp(toV(s.size))));
+    st.setProperty('--th', String(clamp((1 - s.opacity) / 0.99)));
   }
   private showPreview(size: boolean) {
     const s = this.app.set, app = this.app;
@@ -164,7 +185,8 @@ export class UI {
     const n = this.num;
     n.textContent = size ? String(Math.round(s.size)) : String(Math.round(s.opacity * 100));
     const r = (size ? this.padV : this.padH).getBoundingClientRect();
-    n.style.left = r.right + 10 + 'px'; n.style.top = r.top + (size ? r.height / 2 - 12 : 2) + 'px';
+    if (size) { n.style.left = r.right + 10 + 'px'; n.style.top = r.top + r.height / 2 - 13 + 'px'; }
+    else { n.style.left = r.left + r.width / 2 - 18 + 'px'; n.style.top = r.top - 36 + 'px'; }
     n.classList.add('show');
   }
 
@@ -343,8 +365,6 @@ export class UI {
   }
   refreshColor() {
     this.drop.innerHTML = I.iconDrop(this.app.color);
-    this.padH.style.setProperty('--c', rgbStr(this.app.color));
-    this.padH.style.setProperty('--c0', rgbStr(this.app.color, 0.25));
     if (this.colors.classList.contains('open')) this.drawSwatches();
   }
 
