@@ -1,6 +1,6 @@
 # ‎
 
-**الرابط:** https://shaari01.github.io/sketch/
+**الرابط:** https://shaari01.github.io/Sketch/
 
 ## التثبيت على الجوال
 
