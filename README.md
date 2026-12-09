@@ -1,6 +1,6 @@
 # ‎
 
-**الرابط:** https://USERNAME.github.io/REPO_NAME/
+**الرابط:** https://shaari01.github.io/sketch/
 
 ## التثبيت على الجوال
 
