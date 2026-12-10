@@ -72,7 +72,7 @@ export class UI {
     this.layersBtn = btn(I.iconLayers());
     onTap(this.layersBtn, () => this.togglePanel(this.layers, () => this.refreshLayers()));
     col.append(this.layersBtn, el('div', 'sep'));
-    const mk: [Tool, string][] = [['brush', I.iconBrush()], ['eraser', I.iconEraser()], ['smudge', I.iconSmudge()]];
+    const mk: [Tool, string][] = [['brush', I.iconBrush()], ['smudge', I.iconSmudge()], ['eraser', I.iconEraser()]];
     for (const [t, svg] of mk) {
       const b = btn(svg);
       onTap(b, () => this.app.setTool(t));
@@ -81,6 +81,24 @@ export class UI {
     this.drop = btn(''); this.drop.id = 'drop';
     onTap(this.drop, () => this.togglePanel(this.colors, () => this.drawWheel()));
     this.root.append(col, this.drop);
+    this.buildInstall();
+  }
+
+  // offer installation from inside the page, since few people look in the browser menu
+  private buildInstall() {
+    const b = btn(I.iconInstall()); b.id = 'install';
+    let deferred: any = null;
+    const standalone = matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches || (navigator as any).standalone;
+    if (standalone) return;
+    addEventListener('beforeinstallprompt', (e: Event) => { e.preventDefault(); deferred = e; b.classList.add('show'); });
+    addEventListener('appinstalled', () => { deferred = null; b.classList.remove('show'); });
+    onTap(b, async () => {
+      if (!deferred) return;
+      deferred.prompt();
+      try { await deferred.userChoice; } catch { /* ignored */ }
+      deferred = null; b.classList.remove('show');
+    });
+    this.root.append(b);
   }
   refreshTools() {
     for (const t of Object.keys(this.toolBtns) as Tool[]) this.toolBtns[t].classList.toggle('on', t === this.app.tool);

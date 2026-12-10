@@ -54,6 +54,9 @@ img, svg { -webkit-user-drag: none; }
   display: flex; flex-direction: column; gap: 4px; align-items: center;
 }
 .tools .sep { height: 6px; }
+#install { position: fixed; left: calc(var(--sal) + 6px); top: calc(var(--sat) + 6px); display: none; animation: pulse 2.4s ease-in-out 3; }
+#install.show { display: grid; }
+@keyframes pulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.12); } }
 #drop { position: fixed; right: calc(var(--sar) + 6px); bottom: calc(var(--sab) + 6px); }
 
 /* ------------------------------------------------ size / opacity knobs: an L from the bottom-left corner */

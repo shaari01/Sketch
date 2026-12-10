@@ -6,10 +6,9 @@ import { loadDoc } from './storage';
 import { isTouchDevice } from './util';
 
 function defaultSize() {
-  // the device screen at native resolution, oriented like the window
+  // the visible screen area at native resolution, so the paper fills the screen
   const dpr = Math.min(3, devicePixelRatio || 1);
-  let w = screen.width, h = screen.height;
-  if ((innerWidth > innerHeight) !== (w > h)) [w, h] = [h, w];
+  const w = innerWidth, h = innerHeight;
   const cap = isTouchDevice() ? 4096 : 6000;
   let W = Math.round(w * dpr), H = Math.round(h * dpr);
   const k = Math.min(1, cap / Math.max(W, H));

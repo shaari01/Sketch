@@ -233,6 +233,21 @@ export function iconShare() {
   <ellipse cx="22" cy="14.5" rx="11" ry="6" fill="url(#${u}h)"/>`);
 }
 
+export function iconInstall() {
+  const u = 'i' + uid++;
+  return svg(`<defs>
+    ${lg(u + 'p', 0, 6, 0, 42, [[0, '#5a5a62'], [0.5, '#2a2a30'], [1, '#0e0e12']])}
+    ${rg(u + 'b', 20, 18, 16, [[0, '#b8f5c4'], [0.45, '#2fbf58'], [1, '#13762f']])}
+    ${lg(u + 'h', 0, 6, 0, 26, SPEC)}
+  </defs>
+  <rect x="12" y="5" width="24" height="38" rx="5" fill="url(#${u}p)"/>
+  <rect x="14.5" y="9" width="19" height="28" rx="2" fill="#1d1d22"/>
+  <circle cx="24" cy="40" r="1.4" fill="#777"/>
+  <circle cx="24" cy="23" r="10" fill="url(#${u}b)"/>
+  <path d="M24 16.5 V28 M19.5 24 L24 28.5 L28.5 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <ellipse cx="22" cy="10" rx="8" ry="3.5" fill="url(#${u}h)" opacity=".6"/>`);
+}
+
 // ---------------------------------------------------------------- misc
 export function iconArrow(redo = false) {
   const u = 'i' + uid++;

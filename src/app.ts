@@ -39,7 +39,7 @@ export class App {
   private dirtyRender = true;
   private primary: Primary | null = null;
   private touches = new Map<number, { x: number; y: number; x0: number; y0: number }>();
-  private gesture: { a: number; b: number; view: { x: number; y: number; s: number; r: number }; mid: { x: number; y: number }; d: number; ang: number; max: number; t0: number; moved: boolean; lifted?: boolean } | null = null;
+  private gesture: { a: number; b: number; view: { x: number; y: number; s: number; r: number }; mid: { x: number; y: number }; d: number; ang: number; max: number; t0: number; moved: boolean; lifted?: boolean; ratio?: number } | null = null;
   private gestureLock = false; // fingers still down after a gesture
   private penDownAt = 0;
   private space = false;
@@ -58,13 +58,13 @@ export class App {
       smudge: { brush: def(5, 0), size: 50, opacity: 0.75 },
     });
     for (const t of ['brush', 'eraser', 'smudge'] as Tool[]) if (!BRUSHES[this.tools[t].brush]) this.tools[t].brush = 0;
-    this.color = parseHex(prefs.load('color', '#c62828'));
-    this.recent = prefs.load('recent', ['#1b1b1b', '#c62828', '#f4c542', '#2457c5', '#ffffff']);
+    this.color = parseHex(prefs.load('color', '#000000'));
+    this.recent = prefs.load('recent', ['#000000']);
     this.stabilize = prefs.load('stab', 0.6);
     doc.on(() => { this.dirtySave = true; this.requestRender(); });
     this.history.onChange = () => { this.dirtySave = true; };
     this.resize();
-    this.view.fit(this.vw, this.vh, doc.w, doc.h);
+    this.view.fit(this.vw, this.vh, doc.w, doc.h, 1);
     addEventListener('resize', () => { this.resize(); this.requestRender(); });
     this.bindInput();
     this.loop();
@@ -595,6 +595,7 @@ export class App {
     // doc point under the initial midpoint stays under the fingers
     v.x = v0.x; v.y = v0.y; v.s = v0.s; v.r = v0.r;
     const pd = v.toDoc(G.mid.x, G.mid.y);
+    G.ratio = d / G.d;
     v.s = Math.min(64, Math.max(0.03, v0.s * (d / G.d)));
     let r = v0.r + (ang - G.ang);
     const snapTo = Math.round(r / (Math.PI / 2)) * (Math.PI / 2);
@@ -612,7 +613,27 @@ export class App {
       if (G.max === 2) this.undo();
       else if (G.max === 3) this.redo();
       else if (G.max >= 4) this.ui.openExport();
+    } else if (G.max === 2 && G.moved && t - G.t0 < 340 && Math.abs(Math.log(G.ratio ?? 1)) > 0.16) {
+      // a quick pinch in or out snaps the artwork back to fit the screen
+      this.fitView(true);
     }
+  }
+
+  fitView(animate = false) {
+    const target = new View();
+    target.fit(this.vw, this.vh, this.doc.w, this.doc.h, 1);
+    if (!animate) { Object.assign(this.view, { x: target.x, y: target.y, s: target.s, r: 0 }); this.requestRender(); return; }
+    const v = this.view, from = { x: v.x, y: v.y, s: v.s, r: v.r };
+    let dr = -from.r; while (dr > Math.PI) dr -= Math.PI * 2; while (dr < -Math.PI) dr += Math.PI * 2;
+    const t0 = performance.now(), D = 260;
+    const step = () => {
+      const k = Math.min(1, (performance.now() - t0) / D), e = 1 - Math.pow(1 - k, 3);
+      v.x = from.x + (target.x - from.x) * e; v.y = from.y + (target.y - from.y) * e;
+      v.s = from.s + (target.s - from.s) * e; v.r = from.r + dr * e;
+      this.requestRender();
+      if (k < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
   }
 
   // ---- transform dragging
