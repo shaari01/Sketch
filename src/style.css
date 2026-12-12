@@ -58,7 +58,7 @@ img, svg { -webkit-user-drag: none; }
 .tools.away { transform: translateX(calc(100% + 16px + var(--sar))); opacity: 0; pointer-events: none; }
 /* Studio: one compact row along the top, starting from the right */
 .tools.row { flex-direction: row-reverse; gap: 0; top: calc(var(--sat) + 4px); padding: 0 2px; }
-.tools.row .ib { --btn: min(44px, calc((100vw - var(--sal) - var(--sar) - 16px) / 8.2)); --ico: calc(var(--btn) * .77); }
+.tools.row .ib { --btn: min(44px, calc((100vw - var(--sal) - var(--sar) - 14px) / 9.2)); --ico: calc(var(--btn) * .77); }
 .tools.row .sep { width: 4px; height: auto; }
 .tools.row.away { transform: translateY(calc(-100% - 12px - var(--sat))); }
 /* the little arrow left at the edge when the bar is put away */
@@ -212,8 +212,23 @@ canvas.penprev { width: 100%; height: 76px; border-radius: 12px; background: rgb
 
 #addmenu { top: calc(var(--sat) + 56px); right: calc(var(--sar) + 222px); padding: 8px; }
 @media (max-width: 520px) { #addmenu { right: calc(var(--sar) + 10px); top: calc(var(--sat) + 120px); } }
-#addmenu.open { display: grid; grid-template-columns: repeat(4, auto); gap: 4px; }
-#addmenu .ib { --btn: 54px; --ico: 40px; }
+#addmenu.open { display: grid; grid-template-columns: repeat(4, auto); gap: 6px; }
+#addmenu .ib { --btn: 58px; --ico: 46px; }
+.subpick { grid-column: 1 / -1; display: none; justify-content: center; gap: 18px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,.08); }
+.subpick.open { display: flex; }
+#rulermenu { top: calc(var(--sat) + 56px); padding: 8px; }
+#rulermenu.open { display: flex; gap: 4px; }
+#rulermenu .ib { --btn: 52px; --ico: 42px; }
+/* painted icons (Studio) behave like the drawn ones */
+.ib img.pic { width: var(--ico); height: var(--ico); object-fit: contain; pointer-events: none;
+  filter: drop-shadow(0 2px 2px rgba(0,0,0,.35)); transition: transform .2s cubic-bezier(.3,1.6,.5,1), filter .2s; }
+.ib.on img.pic { transform: translateY(-3px) scale(1.12); filter: drop-shadow(0 4px 3px rgba(0,0,0,.4)) drop-shadow(0 0 7px rgba(255,255,255,.55)); }
+.ib:active img.pic { transform: translateY(1px) scale(.94); }
+.ib.dim img.pic { opacity: .32; filter: grayscale(1); }
+.lrow .badges img.pic { width: 18px; height: 18px; }
+#toast img.pic { width: 100%; height: 100%; }
+#drop.palette { --btn: 42px; --ico: 34px; transition: opacity .25s; }
+#drop.palette.idle { opacity: .12; transition: opacity 1.6s ease; }
 
 .escrim { position: fixed; inset: 0; background: rgba(0,0,0,.35); }
 .editor { position: fixed; left: 50%; top: calc(var(--sat) + 14px); transform: translateX(-50%); width: min(560px, calc(100vw - 20px));
@@ -236,3 +251,4 @@ canvas.penprev { width: 100%; height: 76px; border-radius: 12px; background: rgb
 .tools2 { display: flex; gap: 10px; justify-content: center; }
 .tools2 .ib { --btn: 50px; --ico: 40px; }
 .edgetab::after { content: ''; position: absolute; inset: -14px; }
+.tools.row .ib img.pic { width: calc(var(--btn) * .96); height: calc(var(--btn) * .96); }

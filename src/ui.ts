@@ -76,18 +76,64 @@ export class UI {
     onTap(this.layersBtn, () => this.togglePanel(this.layers, () => this.refreshLayers()));
     col.append(this.layersBtn, el('div', 'sep'));
     const mk: [Tool, string][] = STUDIO
-      ? [['pen', I.iconPen()], ['brush', I.iconBrush()], ['paint', I.iconPaint()], ['knife', I.iconKnife()], ['smudge', I.iconSmudge()], ['eraser', I.iconEraser()], ['cutter', I.iconCutter()]]
+      ? (['pen', 'brush', 'paint', 'knife', 'smudge', 'eraser', 'cutter'] as Tool[]).map((t) => [t, I.pic(t)])
       : [['brush', I.iconBrush()], ['smudge', I.iconSmudge()], ['eraser', I.iconEraser()]];
     for (const [t, svg] of mk) {
       const b = btn(svg);
       onTap(b, () => this.app.setTool(t));
       this.toolBtns[t] = b; col.append(b);
     }
+    if (STUDIO) {
+      // the ruler: squares, circles, triangles and straight lines
+      this.rulerBtn = btn(I.pic('ruler'));
+      onTap(this.rulerBtn, () => this.toggleRuler());
+      col.append(this.rulerBtn);
+    }
     this.drop = btn(''); this.drop.id = 'drop';
+    if (STUDIO) {
+      // a small palette that fades away until it is touched
+      this.drop.innerHTML = I.pic('palette');
+      this.drop.classList.add('palette');
+      const wake = () => {
+        this.drop.classList.remove('idle'); clearTimeout(this.palTimer);
+        this.palTimer = window.setTimeout(() => this.drop.classList.add('idle'), 2600);
+      };
+      this.drop.addEventListener('pointerdown', wake, true);
+      wake();
+    }
     onTap(this.drop, () => this.togglePanel(this.colors, () => this.drawWheel()));
     this.root.append(col, this.drop);
     this.hideable(col, STUDIO ? 'up' : 'right');
     this.buildInstall();
+  }
+
+  private rulerBtn: HTMLButtonElement | null = null;
+  private palTimer = 0;
+  private rulerMenu = el('div', 'panel');
+  private toggleRuler() {
+    const m = this.rulerMenu;
+    if (m.classList.contains('open')) { m.classList.remove('open'); this.rulerBtn?.classList.remove('on'); return; }
+    this.app.commitFloat(); this.closePanels();
+    if (!m.childElementCount) {
+      m.id = 'rulermenu';
+      m.addEventListener('pointerdown', (e) => e.stopPropagation());
+      const items: [string, (x: typeof import('./inserts')) => void][] = [
+        ['square', (x) => x.insertShape(this.app, 'square')],
+        ['circle', (x) => x.insertShape(this.app, 'circle')],
+        ['triangle', (x) => x.insertShape(this.app, 'triangle')],
+        ['hline', (x) => x.insertLine(this.app, 'h')],
+        ['vline', (x) => x.insertLine(this.app, 'v')],
+      ];
+      for (const [n, f] of items) {
+        const b = btn(I.pic(n));
+        onTap(b, async () => { this.closePanels(); f(await import('./inserts')); this.refreshLayers(); });
+        m.append(b);
+      }
+      this.root.append(m);
+    }
+    const r = this.rulerBtn!.getBoundingClientRect();
+    m.style.left = Math.max(8, r.left) + 'px';
+    m.classList.add('open'); this.rulerBtn!.classList.add('on');
   }
 
   /** The tool bar can be pushed off the screen; a small arrow at the edge brings it back. */
@@ -153,7 +199,8 @@ export class UI {
   }
   toggleBrushes() { this.togglePanel(this.brushes, () => this.fillOptions()); }
   closePanels(soft = false) {
-    for (const p of soft ? [this.brushes, this.colors, this.exp, this.addMenu] : [this.brushes, this.colors, this.layers, this.exp, this.addMenu]) p.classList.remove('open');
+    for (const p of soft ? [this.brushes, this.colors, this.exp, this.addMenu, this.rulerMenu] : [this.brushes, this.colors, this.layers, this.exp, this.addMenu, this.rulerMenu]) p.classList.remove('open');
+    this.rulerBtn?.classList.remove('on');
     this.scrim.classList.remove('open');
     this.layersBtn?.classList.toggle('on', this.layers.classList.contains('open'));
     if (!soft) this.menuFor = null;
@@ -525,7 +572,7 @@ export class UI {
     }
   }
   refreshColor() {
-    this.drop.innerHTML = I.iconDrop(this.app.color);
+    if (!STUDIO) this.drop.innerHTML = I.iconDrop(this.app.color);
     this.refreshPads();
     if (this.colors.classList.contains('open')) this.drawSwatches();
   }
@@ -557,23 +604,27 @@ export class UI {
         await f(ins, this.app);
         this.refreshLayers();
       };
+      // a picture from the device or straight from the camera: one icon, two choices
+      const photo = el('div', 'subpick');
+      const gal = btn(I.pic('image')), cam = btn(I.pic('camera'));
+      onTap(gal, go((x, a) => x.insertPhoto(a)));
+      onTap(cam, go((x, a) => x.insertCamera(a)));
+      photo.append(gal, cam);
       const items: [string, () => void][] = [
-        [I.iconBlankLayer(), () => { m.classList.remove('open'); this.addLayer(); }],
-        [I.iconText(), go((x, a) => x.insertText(a))],
-        [I.iconImage(), go((x, a) => x.insertPhoto(a))],
-        [I.iconCamera(), go((x, a) => x.insertCamera(a))],
-        [I.iconPdf(), go((x, a) => x.insertPdf(a))],
-        [I.iconNote(), go((x, a) => x.insertNote(a))],
-        [I.iconTable(), go((x, a) => x.insertTable(a))],
-        [I.iconVideo(), go((x, a) => x.insertVideo(a))],
-        [I.iconAudio(), go((x, a) => x.insertAudio(a))],
-        [I.iconShape('square'), go((x, a) => x.insertShape(a, 'square'))],
-        [I.iconShape('circle'), go((x, a) => x.insertShape(a, 'circle'))],
-        [I.iconShape('triangle'), go((x, a) => x.insertShape(a, 'triangle'))],
+        [I.pic('blank'), () => { m.classList.remove('open'); this.addLayer(); }],
+        [I.pic('text'), go((x, a) => x.insertText(a))],
+        [I.pic('camera'), () => { photo.classList.toggle('open'); }],
+        [I.pic('pdf'), go((x, a) => x.insertPdf(a))],
+        [I.pic('note'), go((x, a) => x.insertNote(a))],
+        [I.pic('table'), go((x, a) => x.insertTable(a))],
+        [I.pic('video'), go((x, a) => x.insertVideo(a))],
+        [I.pic('audio'), go((x, a) => x.insertAudio(a))],
       ];
       for (const [svg, f] of items) { const b = btn(svg); onTap(b, f); m.append(b); }
+      m.append(photo);
       this.root.append(m);
     }
+    m.querySelector('.subpick')?.classList.remove('open');
     m.classList.add('open');
   }
   private thumbSize() {

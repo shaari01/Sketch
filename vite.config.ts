@@ -21,7 +21,7 @@ export default defineConfig(({ mode }) => {
       VitePWA({
         registerType: 'autoUpdate',
         injectRegister: 'auto',
-        includeAssets: ['favicon.ico', 'icons/*.png'],
+        includeAssets: ['favicon.ico', 'icons/*.png', ...(studio ? ['ui/*.webp'] : [])],
         manifest: {
           id: studio ? './studio' : './',
           name: '‎',
@@ -44,7 +44,7 @@ export default defineConfig(({ mode }) => {
           ],
         },
         workbox: {
-          globPatterns: studio ? ['**/*.{js,mjs,css,html,png,ico,svg,webmanifest,woff2}'] : ['**/*.{js,css,html,png,ico,svg,webmanifest}'],
+          globPatterns: studio ? ['**/*.{js,mjs,css,html,png,ico,svg,webmanifest,woff2,webp}'] : ['**/*.{js,css,html,png,ico,svg,webmanifest}'],
           // Sketch's service worker must not answer for the Studio app that lives under it
           globIgnores: studio ? [] : ['studio/**'],
           navigateFallbackDenylist: studio ? [] : [/\/studio\//],

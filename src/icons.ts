@@ -1,6 +1,10 @@
 // Hand-built 3D SVG icon set. Light from the top-left, cylindrical gradients,
 // specular highlights; the soft cast shadow is added by CSS (drop-shadow).
 import { RGB, shade, rgbStr } from './util';
+import { STUDIO } from './config';
+
+/** Studio uses the artist's own painted icons (public-studio/ui). */
+export const pic = (name: string) => `<img class="pic" src="ui/${name}.webp" alt="" draggable="false">`;
 
 let uid = 0;
 type Stop = [number, string, number?];
@@ -115,6 +119,7 @@ export function iconDuplicate() {
 }
 
 export function iconEye(open = true) {
+  if (STUDIO) return pic(open ? 'eye' : 'eyeoff');
   const u = 'i' + uid++;
   if (!open) return svg(`<defs>${lg(u + 'l', 0, 18, 0, 30, [[0, '#d9dde4'], [1, '#7b8391']])}</defs>
     <path d="M7 22 Q24 38 41 22 Q24 31 7 22 Z" fill="url(#${u}l)"/>
@@ -132,6 +137,7 @@ export function iconEye(open = true) {
 }
 
 export function iconLock(locked = true) {
+  if (STUDIO) return pic(locked ? 'lock' : 'unlock');
   const u = 'i' + uid++;
   const shackle = locked ? 'M16 23 V16 A8 8 0 0 1 32 16 V23' : 'M16 23 V13 A8 8 0 0 1 32 13 V15';
   return svg(`<defs>
@@ -145,6 +151,7 @@ export function iconLock(locked = true) {
 }
 
 export function iconTrash() {
+  if (STUDIO) return pic('trash');
   const u = 'i' + uid++;
   return svg(`<defs>
     ${lg(u + 'b', 12, 0, 36, 0, [[0, '#a3242b'], [0.3, '#ff7a7f'], [0.55, '#e5393f'], [1, '#8d1219']])}

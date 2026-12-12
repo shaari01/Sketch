@@ -50,6 +50,18 @@ function placeImage(app: App, src: CanvasImageSource, w: number, h: number, frac
 }
 
 // ---------------------------------------------------------------- shapes
+/** A straight line across or down the view, as thick as the pencil. */
+export function insertLine(app: App, dir: 'h' | 'v') {
+  const { x, y, k } = viewSpot(app);
+  const L = (dir === 'h' ? app.vw : app.vh) * 0.6 * k, t = Math.max(1, app.tools.brush.size);
+  const col = rgbStr(app.color);
+  addLayer(app, (l) => {
+    const g = l.ctx;
+    g.fillStyle = col;
+    if (dir === 'h') g.fillRect(x - L / 2, y - t / 2, L, t); else g.fillRect(x - t / 2, y - L / 2, t, L);
+  });
+}
+
 export function insertShape(app: App, kind: 'square' | 'circle' | 'triangle') {
   const { x, y, k } = viewSpot(app);
   const S = Math.min(app.vw, app.vh) * 0.38 * k;
