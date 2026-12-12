@@ -1,6 +1,8 @@
 # ‎
 
-**الرابط:** https://shaari01.github.io/Sketch/
+**سكتش:** https://shaari01.github.io/Sketch/
+
+**أستوديو:** https://shaari01.github.io/Sketch/studio/
 
 ## التثبيت على الجوال
 

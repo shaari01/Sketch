@@ -378,3 +378,190 @@ export function iconGroup(g: number) {
       <path d="M41 4 L42 7 L45 8 L42 9 L41 12 L40 9 L37 8 L40 7 Z" fill="#fff8c4"/>`);
   }
 }
+
+// ---------------------------------------------------------------- Studio tools
+/** Reed pen (qalam) with an angled cut nib. */
+export function iconPen() {
+  const u = 'i' + uid++;
+  return svg(`<defs>
+    ${lg(u + 'b', 0, -3.6, 0, 3.6, [[0, '#f3d9a4'], [0.35, '#c99a52'], [0.75, '#8a5f24'], [1, '#5a3a12']])}
+    ${lg(u + 'n', 0, -3.6, 0, 3.6, [[0, '#ffe8bf'], [0.5, '#d9ab63'], [1, '#7d5420']])}
+  </defs>
+  <g transform="translate(24 24) rotate(-45)">
+    <rect x="-9" y="-3.6" width="30" height="7.2" rx="3.4" fill="url(#${u}b)"/>
+    <path d="M-1 -3.6 V3.6 M11 -3.6 V3.6" stroke="#4a2e0c" stroke-opacity=".45" stroke-width="1.1"/>
+    <path d="M-0.4 -3.6 V3.6 M11.6 -3.6 V3.6" stroke="#fff" stroke-opacity=".35" stroke-width=".6"/>
+    <path d="M-9 -3.6 L-21 1.2 L-20.2 3.4 L-9 3.6 Z" fill="url(#${u}n)"/>
+    <path d="M-21 1.2 L-20.2 3.4 L-17 3.5 Z" fill="#1b1b1f"/>
+    <path d="M-14 -0.8 L-9.5 -1.2" stroke="#4a2e0c" stroke-width=".8" stroke-linecap="round"/>
+    <rect x="-7" y="-2.9" width="26" height="1.2" rx=".6" fill="#fff" opacity=".5"/>
+  </g>
+  <path d="M6 41 C9 38 12 40 15 37" fill="none" stroke="#1b1b1f" stroke-width="2.2" stroke-linecap="round" opacity=".85"/>`);
+}
+
+/** Soft round colouring brush with a watercolour wash. */
+export function iconPaint() {
+  const u = 'i' + uid++;
+  return svg(`<defs>
+    ${lg(u + 'w', 0, -2.6, 0, 2.6, [[0, '#ff9e8a'], [0.45, '#d8442b'], [1, '#7c1a0e']])}
+    ${lg(u + 'm', 0, -3.2, 0, 3.2, [[0, '#fff'], [0.45, '#cfcfcf'], [1, '#6a6a6a']])}
+    ${lg(u + 'h', 0, -3.4, 0, 3.4, [[0, '#f5e7cf'], [0.5, '#c8a77a'], [1, '#5f4524']])}
+    ${rg(u + 'x', 13, 36, 10, [[0, '#7fc3ff', 0.85], [0.7, '#3c8de0', 0.55], [1, '#3c8de0', 0]])}
+  </defs>
+  <ellipse cx="13" cy="36" rx="10" ry="7" fill="url(#${u}x)"/>
+  <g transform="translate(25 23) rotate(-45)">
+    <rect x="4" y="-2.6" width="19" height="5.2" rx="2.6" fill="url(#${u}w)"/>
+    <rect x="-3" y="-3.2" width="8" height="6.4" rx="1" fill="url(#${u}m)"/>
+    <path d="M-3 -3.4 C-9 -3.6 -14 -1.5 -18.5 0 C-14 1.5 -9 3.6 -3 3.4 Z" fill="url(#${u}h)"/>
+    <path d="M-18.5 0 C-15.5 -0.6 -13 -1.3 -11 -1.6 L-11 1.6 C-13 1.3 -15.5 .6 -18.5 0 Z" fill="#2f6fb8"/>
+    <rect x="6" y="-1.9" width="15" height=".9" rx=".45" fill="#fff" opacity=".55"/>
+  </g>`);
+}
+
+/** Palette knife: wooden handle, cranked shank, trowel blade loaded with paint. */
+export function iconKnife() {
+  const u = 'i' + uid++;
+  return svg(`<defs>
+    ${lg(u + 's', 10, 20, 34, 44, [[0, '#ffffff'], [0.35, '#d3d9e1'], [0.7, '#8d97a5'], [1, '#5b6472']])}
+    ${lg(u + 'h', 0, -3, 0, 3, [[0, '#f0b77a'], [0.5, '#a5622a'], [1, '#56300f']])}
+    ${lg(u + 'p', 8, 30, 20, 42, [[0, '#ffe08a'], [0.5, '#f2a516'], [1, '#b56a00']])}
+  </defs>
+  <g transform="translate(35 13) rotate(-45)">
+    <rect x="-3" y="-3" width="15" height="6" rx="3" fill="url(#${u}h)"/>
+    <rect x="-1" y="-2.2" width="11" height="1" rx=".5" fill="#fff" opacity=".45"/>
+    <rect x="-6" y="-1.5" width="4" height="3" rx="1" fill="#9aa3af"/>
+  </g>
+  <path d="M30.5 17.5 L27 21 L24.5 22.5" fill="none" stroke="#7d8794" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M25 21 C20 22 9 31 6.5 39 C6 41 7.5 42 9.5 41.4 C17 39 26.5 28 27.5 23.5 Z" fill="url(#${u}s)" stroke="#5f6876" stroke-width=".7"/>
+  <path d="M8 40 C10 36 13 35 16 33 C15 37 12 39.5 8 40 Z" fill="url(#${u}p)"/>
+  <path d="M23.5 23 C19 25.5 13 31 10 36" fill="none" stroke="#fff" stroke-opacity=".8" stroke-width="1.2" stroke-linecap="round"/>`);
+}
+
+/** Cutter knife (snap-off blade). */
+export function iconCutter() {
+  const u = 'i' + uid++;
+  return svg(`<defs>
+    ${lg(u + 'y', 0, -4.5, 0, 4.5, [[0, '#fff1a0'], [0.35, '#ffd21f'], [0.75, '#d99a00'], [1, '#8a5f00']])}
+    ${lg(u + 'b', 0, -2.4, 0, 2.4, [[0, '#ffffff'], [0.5, '#c4ccd6'], [1, '#6c7786']])}
+  </defs>
+  <g transform="translate(24 24) rotate(-45)">
+    <path d="M-8 -2.4 L-21 -2.4 L-23.5 2.4 L-8 2.4 Z" fill="url(#${u}b)"/>
+    <path d="M-12 -2.4 L-13.6 2.4 M-16 -2.4 L-17.6 2.4 M-20 -2.4 L-21.6 2.4" stroke="#5a6574" stroke-width=".55" opacity=".8"/>
+    <rect x="-9" y="-4.5" width="30" height="9" rx="2.4" fill="url(#${u}y)"/>
+    <rect x="-9" y="-1" width="30" height="2" fill="#1f2228" opacity=".75"/>
+    <rect x="6" y="-2.6" width="5" height="5.2" rx="1.2" fill="#2c3038"/>
+    <rect x="-7" y="-3.7" width="26" height="1.3" rx=".65" fill="#fff" opacity=".55"/>
+  </g>
+  <path d="M5 43 L13 35" stroke="#e33a3a" stroke-width="1.6" stroke-dasharray="2.4 2" stroke-linecap="round"/>`);
+}
+
+// ---------------------------------------------------------------- Studio inserts
+export function iconText() {
+  const u = 'i' + uid++;
+  return svg(`<defs>${lg(u + 'f', 0, 8, 0, 42, [[0, '#ffffff'], [0.5, '#d9dee6'], [1, '#8b95a3']])}</defs>
+  <path d="M9 9 H39 V18 H35 L33.5 14 H27 V37 L31 38.5 V41 H17 V38.5 L21 37 V14 H14.5 L13 18 H9 Z" fill="#000" opacity=".3" transform="translate(0 1.5)"/>
+  <path d="M9 9 H39 V18 H35 L33.5 14 H27 V37 L31 38.5 V41 H17 V38.5 L21 37 V14 H14.5 L13 18 H9 Z" fill="url(#${u}f)" stroke="#6b7482" stroke-width=".8" stroke-linejoin="round"/>
+  <path d="M11 11 H37" stroke="#fff" stroke-width="1.2" opacity=".9"/>`);
+}
+export function iconCamera() {
+  const u = 'i' + uid++;
+  return svg(`<defs>
+    ${lg(u + 'b', 0, 13, 0, 40, [[0, '#6c7482'], [0.4, '#3a404b'], [1, '#14171c']])}
+    ${rg(u + 'l', 24, 26, 9, [[0, '#9fd2ff'], [0.35, '#2d6cb3'], [0.7, '#0b1a2e'], [1, '#000']], 21.5, 23)}
+    ${lg(u + 'r', 0, 16, 0, 36, [[0, '#f3f5f8'], [1, '#8c95a2']])}
+  </defs>
+  <path d="M17 13 L19.5 9 H28.5 L31 13 Z" fill="#4a515c"/>
+  <rect x="5" y="13" width="38" height="27" rx="6" fill="url(#${u}b)"/>
+  <rect x="7" y="15" width="34" height="3" rx="1.5" fill="#fff" opacity=".18"/>
+  <circle cx="24" cy="27" r="10.5" fill="url(#${u}r)"/>
+  <circle cx="24" cy="27" r="8.6" fill="url(#${u}l)"/>
+  <ellipse cx="21" cy="23.6" rx="2.6" ry="1.6" fill="#fff" opacity=".8" transform="rotate(-30 21 23.6)"/>
+  <circle cx="37" cy="18.5" r="1.8" fill="#ffd34d"/>`);
+}
+export function iconNote() {
+  const u = 'i' + uid++;
+  return svg(`<defs>${lg(u + 'n', 8, 8, 40, 40, [[0, '#fff6a8'], [0.6, '#ffe14d'], [1, '#e8b400']])}</defs>
+  <path d="M8 9 H40 V31 L31 40 H8 Z" fill="#000" opacity=".28" transform="translate(1 2)"/>
+  <path d="M8 8 H40 V31 L31 40 H8 Z" fill="url(#${u}n)"/>
+  <path d="M40 31 L31 40 L32 32 Z" fill="#c99700"/>
+  <path d="M13 17 H35 M13 23 H35 M13 29 H27" stroke="#a37b00" stroke-width="1.6" stroke-linecap="round" opacity=".6"/>
+  <rect x="9.5" y="9.5" width="29" height="2" rx="1" fill="#fff" opacity=".6"/>`);
+}
+export function iconTable() {
+  const u = 'i' + uid++;
+  return svg(`<defs>${lg(u + 'h', 0, 9, 0, 17, [[0, '#8cc8ff'], [1, '#2f78c9']])}</defs>
+  <rect x="6" y="9" width="36" height="31" rx="4" fill="#000" opacity=".28" transform="translate(0 1.5)"/>
+  <rect x="6" y="9" width="36" height="31" rx="4" fill="#f4f6f9"/>
+  <path d="M6 13 A4 4 0 0 1 10 9 H38 A4 4 0 0 1 42 13 V17 H6 Z" fill="url(#${u}h)"/>
+  <path d="M6 25 H42 M6 32.5 H42 M18 9 V40 M30 9 V40" stroke="#9aa6b5" stroke-width="1.2"/>
+  <rect x="6.5" y="9.5" width="35" height="30" rx="3.6" fill="none" stroke="#7d8898" stroke-width="1"/>`);
+}
+export function iconVideo() {
+  const u = 'i' + uid++;
+  return svg(`<defs>${lg(u + 's', 0, 9, 0, 37, [[0, '#4c5563'], [1, '#12151a']])}${lg(u + 'p', 0, 16, 0, 30, [[0, '#ffffff'], [1, '#c6ccd5']])}</defs>
+  <rect x="4" y="9" width="40" height="28" rx="5" fill="#000" opacity=".3" transform="translate(0 1.5)"/>
+  <rect x="4" y="9" width="40" height="28" rx="5" fill="url(#${u}s)"/>
+  <rect x="7" y="12" width="34" height="22" rx="2.5" fill="#1d3b5c"/>
+  <path d="M7 26 L16 19 L24 25 L30 21 L41 28 V31.5 A2.5 2.5 0 0 1 38.5 34 H9.5 A2.5 2.5 0 0 1 7 31.5 Z" fill="#2c5a87"/>
+  <circle cx="24" cy="23" r="6.5" fill="rgba(0,0,0,.45)" stroke="#fff" stroke-opacity=".8" stroke-width=".8"/>
+  <path d="M22 19.5 L28 23 L22 26.5 Z" fill="url(#${u}p)" stroke="url(#${u}p)" stroke-width="1" stroke-linejoin="round"/>
+  <rect x="16" y="39" width="16" height="2.4" rx="1.2" fill="#5a6270"/>`);
+}
+export function iconAudio() {
+  const u = 'i' + uid++;
+  return svg(`<defs>${lg(u + 't', 0, 6, 0, 42, [[0, '#4b5260'], [0.5, '#2a2f38'], [1, '#16191f']])}${lg(u + 'w', 0, 14, 0, 34, [[0, '#9fffd8'], [1, '#18b886']])}</defs>
+  <rect x="6" y="6" width="36" height="36" rx="9" fill="#000" opacity=".3" transform="translate(0 1.5)"/>
+  <rect x="6" y="6" width="36" height="36" rx="9" fill="url(#${u}t)"/>
+  <rect x="9" y="8" width="30" height="12" rx="6" fill="#fff" opacity=".14"/>
+  ${[[12, 6], [16, 12], [20, 18], [24, 10], [28, 16], [32, 8], [36, 4]].map(([x, h]) => `<rect x="${x - 1.2}" y="${24 - h / 2}" width="2.4" height="${h}" rx="1.2" fill="url(#${u}w)"/>`).join('')}`);
+}
+export function iconShape(kind: 'square' | 'circle' | 'triangle') {
+  const u = 'i' + uid++;
+  const defs = `<defs>${lg(u + 'g', 8, 8, 40, 40, [[0, '#9be7ff'], [0.5, '#2f9ee8'], [1, '#0d4f8f']])}${lg(u + 'h', 0, 6, 0, 22, SPEC)}</defs>`;
+  if (kind === 'square') return svg(`${defs}<rect x="8" y="9" width="32" height="32" rx="4" fill="#000" opacity=".3" transform="translate(0 1.5)"/><rect x="8" y="8" width="32" height="32" rx="4" fill="url(#${u}g)"/><rect x="10" y="10" width="28" height="10" rx="3" fill="url(#${u}h)"/>`);
+  if (kind === 'circle') return svg(`${defs}<circle cx="24" cy="25.5" r="17" fill="#000" opacity=".3"/><circle cx="24" cy="24" r="17" fill="url(#${u}g)"/><ellipse cx="21" cy="15" rx="10" ry="5.5" fill="url(#${u}h)"/>`);
+  return svg(`${defs}<path d="M24 7 L43 40 H5 Z" fill="#000" opacity=".3" stroke="#000" stroke-width="3" stroke-linejoin="round" stroke-opacity=".3" transform="translate(0 1.5)"/><path d="M24 7 L43 40 H5 Z" fill="url(#${u}g)" stroke="url(#${u}g)" stroke-width="3" stroke-linejoin="round"/><path d="M24 12 L30 23 H18 Z" fill="url(#${u}h)"/>`);
+}
+export function iconBlankLayer() {
+  const u = 'i' + uid++;
+  return svg(`<defs>${lg(u + 'p', 0, 6, 0, 42, [[0, '#ffffff'], [1, '#c9ced6']])}${lg(u + 'c', 0, 22, 0, 46, [[0, '#7ef0a4'], [1, '#18a04b']])}</defs>
+  <rect x="9" y="6" width="26" height="33" rx="3" fill="#000" opacity=".28" transform="translate(0 1.5)"/>
+  <rect x="9" y="6" width="26" height="33" rx="3" fill="url(#${u}p)"/>
+  <circle cx="34" cy="35" r="9" fill="#000" opacity=".3" transform="translate(0 1.2)"/>
+  <circle cx="34" cy="35" r="9" fill="url(#${u}c)"/>
+  <path d="M34 30 V40 M29 35 H39" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/>`);
+}
+
+// ---------------------------------------------------------------- small controls
+export function iconCheck() {
+  const u = 'i' + uid++;
+  return svg(`<defs>${rg(u + 'g', 20, 16, 22, [[0, '#9ff5b8'], [0.6, '#22b357'], [1, '#0f6e31']])}</defs>
+  <circle cx="24" cy="25.5" r="17" fill="#000" opacity=".3"/><circle cx="24" cy="24" r="17" fill="url(#${u}g)"/>
+  <path d="M15.5 24.5 L21.5 30.5 L33 18.5" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>`);
+}
+export function iconClose() {
+  const u = 'i' + uid++;
+  return svg(`<defs>${rg(u + 'g', 20, 16, 22, [[0, '#d7dbe2'], [0.6, '#7c8594'], [1, '#3e4550']])}</defs>
+  <circle cx="24" cy="25.5" r="17" fill="#000" opacity=".3"/><circle cx="24" cy="24" r="17" fill="url(#${u}g)"/>
+  <path d="M17.5 17.5 L30.5 30.5 M30.5 17.5 L17.5 30.5" stroke="#fff" stroke-width="4" stroke-linecap="round"/>`);
+}
+export function iconChevron(dir: 'left' | 'right' | 'up' | 'down') {
+  const rot = { right: 0, down: 90, left: 180, up: 270 }[dir];
+  return svg(`<g transform="rotate(${rot} 24 24)"><path d="M19 13 L30 24 L19 35" fill="none" stroke="#000" stroke-opacity=".45" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 1.3)"/>
+  <path d="M19 13 L30 24 L19 35" fill="none" stroke="#eef0f3" stroke-width="5.4" stroke-linecap="round" stroke-linejoin="round"/></g>`);
+}
+export function iconAddRow(col = false) {
+  return svg(`<g ${col ? 'transform="rotate(90 24 24)"' : ''}>
+  <rect x="6" y="7" width="36" height="22" rx="3" fill="#f4f6f9" stroke="#7d8898"/>
+  <path d="M6 18 H42 M18 7 V29 M30 7 V29" stroke="#9aa6b5" stroke-width="1.2"/>
+  <rect x="6" y="31" width="36" height="10" rx="3" fill="#2fbf6a" opacity=".9"/>
+  <path d="M24 32.5 V39.5 M20.5 36 H27.5" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/></g>`);
+}
+
+/** Pen presets, shown as ink samples. */
+export function iconNib(preset: number) {
+  if (preset === 1) return svg(`<path d="M8 32 C14 14 22 14 24 24 C26 34 34 34 40 16" fill="none" stroke="#1b1b1f" stroke-width="4" stroke-linecap="round"/>`);
+  if (preset === 2) return svg(`<path d="M6 30 C10 22 13 18 15 22 C17 27 12 33 16 33 C20 33 22 20 25 20 C27 20 25 32 28 32 C32 32 33 18 36 18 C38 18 37 30 42 28" fill="none" stroke="#1b1b1f" stroke-width="2.4" stroke-linecap="round" transform="skewX(-12) translate(5 0)"/>`);
+  // free calligraphy: a thick-thin ribbon from a flat nib
+  return svg(`<path d="M6 30 C12 18 18 14 22 20 C25 25 27 31 32 29 C36 27 39 20 42 16 L43.5 18 C40 23 37 30 32 32 C26 34 23 28 20.5 23 C17 17 12 22 8 32 Z" fill="#1b1b1f"/>`);
+}

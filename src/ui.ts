@@ -1,8 +1,10 @@
 // Text-free interface: tool column, colour drop, size/opacity pads and glass panels.
 import type { App } from './app';
 import { Layer, Cmd } from './doc';
-import { BRUSHES, GROUP_COUNT, brushesIn } from './brushes';
-import { previewStroke, Tool } from './stroke';
+import { BRUSHES, GROUP_COUNT, brushesIn, KNIVES, PEN_PRESETS, PEN_BRUSH } from './brushes';
+import { previewStroke, Tool, Painter, PenWalker } from './stroke';
+import { STUDIO } from './config';
+import { createMedia, renderMedia } from './media';
 import * as I from './icons';
 import { RGB, HSV, hsvToRgb, rgbToHsv, rgbStr, hex, parseHex, shade, clamp, makeCanvas, ctx2d, roundRgb } from './util';
 import { makePng, makeJpg, makePsd, makePdf, deliver } from './exporter';
@@ -68,11 +70,14 @@ export class UI {
 
   // ---------------------------------------------------------------- tools
   private buildTools() {
-    const col = el('div', 'tools');
+    // Sketch: a column at the right edge. Studio: a compact row along the top, starting from the right.
+    const col = el('div', STUDIO ? 'tools row' : 'tools');
     this.layersBtn = btn(I.iconLayers());
     onTap(this.layersBtn, () => this.togglePanel(this.layers, () => this.refreshLayers()));
     col.append(this.layersBtn, el('div', 'sep'));
-    const mk: [Tool, string][] = [['brush', I.iconBrush()], ['smudge', I.iconSmudge()], ['eraser', I.iconEraser()]];
+    const mk: [Tool, string][] = STUDIO
+      ? [['pen', I.iconPen()], ['brush', I.iconBrush()], ['paint', I.iconPaint()], ['knife', I.iconKnife()], ['smudge', I.iconSmudge()], ['eraser', I.iconEraser()], ['cutter', I.iconCutter()]]
+      : [['brush', I.iconBrush()], ['smudge', I.iconSmudge()], ['eraser', I.iconEraser()]];
     for (const [t, svg] of mk) {
       const b = btn(svg);
       onTap(b, () => this.app.setTool(t));
@@ -81,7 +86,39 @@ export class UI {
     this.drop = btn(''); this.drop.id = 'drop';
     onTap(this.drop, () => this.togglePanel(this.colors, () => this.drawWheel()));
     this.root.append(col, this.drop);
+    this.hideable(col, STUDIO ? 'up' : 'right');
     this.buildInstall();
+  }
+
+  /** The tool bar can be pushed off the screen; a small arrow at the edge brings it back. */
+  private hideable(bar: HTMLElement, dir: 'up' | 'right') {
+    const tab = btn(I.iconChevron(dir === 'up' ? 'down' : 'left'), 'edgetab ' + dir);
+    this.root.append(tab);
+    const set = (away: boolean) => {
+      bar.classList.toggle('away', away); tab.classList.toggle('show', away);
+      if (away) this.closePanels();
+    };
+    const away = (dx: number, dy: number) => (dir === 'up' ? dy < -28 && Math.abs(dy) > Math.abs(dx) : dx > 28 && Math.abs(dx) > Math.abs(dy));
+    const back = (dx: number, dy: number) => (dir === 'up' ? dy > 14 : dx < -14);
+    const track = (target: HTMLElement, test: (dx: number, dy: number) => boolean, act: () => void, tapToo: boolean) => {
+      target.addEventListener('pointerdown', (e) => {
+        const x0 = e.clientX, y0 = e.clientY, t0 = e.timeStamp;
+        let done = false;
+        const mv = (ev: PointerEvent) => {
+          if (done || ev.pointerId !== e.pointerId) return;
+          if (test(ev.clientX - x0, ev.clientY - y0)) { done = true; act(); }
+        };
+        const up = (ev: PointerEvent) => {
+          if (ev.pointerId !== e.pointerId) return;
+          removeEventListener('pointermove', mv, true); removeEventListener('pointerup', up, true); removeEventListener('pointercancel', up, true);
+          if (!done && tapToo && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 12 && ev.timeStamp - t0 < 600) act();
+        };
+        addEventListener('pointermove', mv, true); addEventListener('pointerup', up, true); addEventListener('pointercancel', up, true);
+      }, true);
+    };
+    track(bar, away, () => set(true), false);
+    track(tab, back, () => set(false), true);
+    tab.addEventListener('pointerdown', (e) => e.stopPropagation());
   }
 
   // offer installation from inside the page, since few people look in the browser menu
@@ -103,8 +140,9 @@ export class UI {
   refreshTools() {
     for (const t of Object.keys(this.toolBtns) as Tool[]) this.toolBtns[t].classList.toggle('on', t === this.app.tool);
     this.refreshPads();
-    if (this.brushes.classList.contains('open')) this.showGroup(this.app.brush.group);
+    if (this.brushes.classList.contains('open')) this.fillOptions();
   }
+  flashPlus() { this.plusBtn.classList.remove('flash'); void this.plusBtn.offsetWidth; this.plusBtn.classList.add('flash'); }
 
   private togglePanel(p: HTMLElement, onOpen?: () => void) {
     this.app.commitFloat();
@@ -113,9 +151,9 @@ export class UI {
     if (open) { p.classList.add('open'); onOpen?.(); }
     this.layersBtn.classList.toggle('on', this.layers.classList.contains('open'));
   }
-  toggleBrushes() { this.togglePanel(this.brushes, () => this.showGroup(this.app.brush.group)); }
+  toggleBrushes() { this.togglePanel(this.brushes, () => this.fillOptions()); }
   closePanels(soft = false) {
-    for (const p of soft ? [this.brushes, this.colors, this.exp] : [this.brushes, this.colors, this.layers, this.exp]) p.classList.remove('open');
+    for (const p of soft ? [this.brushes, this.colors, this.exp, this.addMenu] : [this.brushes, this.colors, this.layers, this.exp, this.addMenu]) p.classList.remove('open');
     this.scrim.classList.remove('open');
     this.layersBtn?.classList.toggle('on', this.layers.classList.contains('open'));
     if (!soft) this.menuFor = null;
@@ -148,17 +186,25 @@ export class UI {
   // Horizontal: a small grey square sliding right from the corner → more transparent.
   private guideH = el('div', 'guide h');
   private guideV = el('div', 'guide v');
+  private idleTimer = 0;
+  /** Knobs fade almost to nothing when left alone and come back when touched. */
+  wakeKnobs() {
+    this.padV.classList.remove('idle'); this.padH.classList.remove('idle');
+    clearTimeout(this.idleTimer);
+    this.idleTimer = window.setTimeout(() => { this.padV.classList.add('idle'); this.padH.classList.add('idle'); }, 2600);
+  }
   private buildPads() {
     this.padV = el('div', 'knob2 ball') as HTMLDivElement;
     this.padH = el('div', 'knob2 cube') as HTMLDivElement;
     this.root.append(this.guideH, this.guideV, this.padV, this.padH);
     const SMAX = 600;
     const toV = (s: number) => Math.log(s) / Math.log(SMAX), fromV = (v: number) => Math.exp(clamp(v) * Math.log(SMAX));
-    const len = () => Math.max(110, Math.min(190, innerHeight * 0.24));
+    const len = () => Math.max(64, Math.min(86, innerHeight * 0.1));
     const drag = (k: HTMLElement, isSize: boolean, f: (d: number) => void) => {
       let last = 0, on = false;
       k.addEventListener('pointerdown', (e) => {
         e.stopPropagation(); on = true; last = isSize ? e.clientY : e.clientX;
+        this.wakeKnobs(); clearTimeout(this.idleTimer);
         k.setPointerCapture(e.pointerId); k.classList.add('on');
         (isSize ? this.guideV : this.guideH).classList.add('show');
         this.app.commitFloat(); this.closePanels(true); this.showPreview(isSize);
@@ -174,6 +220,7 @@ export class UI {
         this.guideV.classList.remove('show'); this.guideH.classList.remove('show');
         this.preview.classList.remove('show'); this.num.classList.remove('show');
         this.app.savePrefs(); this.rememberBrushSettings();
+        this.wakeKnobs();
       };
       k.addEventListener('pointerup', end); k.addEventListener('pointercancel', end);
     };
@@ -183,6 +230,7 @@ export class UI {
     drag(this.padH, false, (d) => { const s = this.app.set; s.opacity = clamp(s.opacity - d * 0.99, 0.01, 1); });
     (this as any).toV = toV; (this as any).len = len;
     addEventListener('resize', () => this.refreshPads());
+    this.wakeKnobs();
   }
   refreshPads() {
     const s = this.app.set, toV = (this as any).toV as (n: number) => number, L = (this as any).len() as number;
@@ -190,6 +238,12 @@ export class UI {
     st.setProperty('--L', L + 'px');
     st.setProperty('--tv', String(clamp(toV(s.size))));
     st.setProperty('--th', String(clamp((1 - s.opacity) / 0.99)));
+    // the knobs wear the current colour
+    const c = this.app.color, lum = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+    st.setProperty('--kc', rgbStr(c));
+    st.setProperty('--kh', rgbStr(shade(c, 0.55)));
+    st.setProperty('--kl', rgbStr(shade(c, -0.5)));
+    st.setProperty('--ko', lum > 200 ? 'rgba(0,0,0,.35)' : lum < 40 ? 'rgba(255,255,255,.35)' : 'rgba(255,255,255,0)');
   }
   private showPreview(size: boolean) {
     const s = this.app.set, app = this.app;
@@ -213,23 +267,28 @@ export class UI {
   private blist = el('div', 'blist');
   private previews = new Map<number, HTMLCanvasElement>();
   private knob = el('div', 'knob');
+  private bbody = el('div', 'bbody');
+  private klist = el('div', 'blist klist');
+  private penBox = el('div', 'penopts');
   private buildBrushes() {
     const b = this.brushes; b.id = 'brushes';
+    // rough ↔ smooth, for the tool in hand; the middle is the hand as it is
     const stab = el('div', 'stab');
-    const track = el('div', 'track', '<div class="rail"></div>');
+    const track = el('div', 'track', '<div class="rail"></div><div class="mid"></div>');
     track.append(this.knob);
     stab.append(el('span', '', I.iconShaky()), track, el('span', '', I.iconSteady()));
     const setStab = (e: PointerEvent) => {
       const r = track.getBoundingClientRect();
-      this.app.stabilize = clamp((e.clientX - r.left) / r.width);
-      this.knob.style.left = this.app.stabilize * 100 + '%';
+      let v = clamp((e.clientX - r.left) / r.width);
+      if (Math.abs(v - 0.5) < 0.025) v = 0.5;
+      this.app.set.smooth = v;
+      this.knob.style.left = v * 100 + '%';
     };
     track.addEventListener('pointerdown', (e) => { e.stopPropagation(); track.setPointerCapture(e.pointerId); setStab(e); });
     track.addEventListener('pointermove', (e) => { if (track.hasPointerCapture(e.pointerId)) setStab(e); });
     track.addEventListener('pointerup', () => this.app.savePrefs());
-    this.knob.style.left = this.app.stabilize * 100 + '%';
 
-    const body = el('div', 'bbody');
+    const body = this.bbody;
     const groups = el('div', 'groups');
     for (let g = 0; g < GROUP_COUNT; g++) {
       const gb = btn(I.iconGroup(g));
@@ -237,9 +296,93 @@ export class UI {
       this.groupBtns.push(gb); groups.append(gb);
     }
     body.append(groups, this.blist);
-    b.append(stab, body);
+    b.append(stab, body, this.klist, this.penBox);
     b.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.root.append(b);
+  }
+  /** Fill the options panel for the tool in hand. */
+  private fillOptions() {
+    const t = this.app.tool;
+    this.knob.style.left = this.app.set.smooth * 100 + '%';
+    this.brushes.dataset.tool = t;
+    this.bbody.style.display = t === 'brush' || t === 'paint' || t === 'smudge' || t === 'eraser' ? '' : 'none';
+    this.klist.style.display = t === 'knife' ? '' : 'none';
+    this.penBox.style.display = t === 'pen' ? '' : 'none';
+    if (this.bbody.style.display === '') this.showGroup(BRUSHES[this.app.set.brush].group);
+    if (t === 'knife') this.showKnives();
+    if (t === 'pen') this.showPen();
+  }
+  private showKnives() {
+    const dpr = Math.min(2, devicePixelRatio || 1), W = Math.max(200, this.brushes.clientWidth - 24 || 280), H = 64;
+    this.klist.replaceChildren();
+    KNIVES.forEach((kb, i) => {
+      const c = makeCanvas(W * dpr, H * dpr);
+      previewStroke(ctx2d(c), c.width, c.height, kb, { r: 226, g: 150, b: 40 }, Math.min(H * dpr * 0.5, kb.size * dpr * 0.9), 'knife');
+      c.classList.toggle('sel', i === this.app.set.brush);
+      onTap(c, () => { this.app.set.brush = i; this.app.set.size = kb.size; this.app.savePrefs(); this.refreshPads(); this.showKnives(); });
+      this.klist.append(c);
+    });
+  }
+  private penPrev = makeCanvas(1, 1);
+  private showPen() {
+    const app = this.app, box = this.penBox;
+    box.replaceChildren();
+    const presets = el('div', 'presets');
+    PEN_PRESETS.forEach((pp, i) => {
+      const b = btn(I.iconNib(i), app.pen.preset === i ? 'on' : '');
+      onTap(b, () => { app.pen = { ...pp }; app.savePrefs(); this.showPen(); });
+      presets.append(b);
+    });
+    box.append(presets);
+    // live sample of the nib as it is set
+    const dpr = Math.min(2, devicePixelRatio || 1), W = Math.max(220, this.brushes.clientWidth - 24 || 300), H = 76;
+    const pc = this.penPrev; pc.width = W * dpr; pc.height = H * dpr; pc.className = 'penprev';
+    box.append(pc);
+    const draw = () => {
+      const g = ctx2d(pc); g.clearRect(0, 0, pc.width, pc.height);
+      const size = H * dpr * 0.34;
+      const painter = new Painter({ brush: PEN_BRUSH, color: { r: 245, g: 245, b: 247 }, size, flow: 1 }, g, null);
+      const wk = new PenWalker(painter, { ...app.pen, size, isPen: false, docPerScreen: 1 });
+      for (let i = 0; i <= 90; i++) {
+        const t = i / 90, x = pc.width * (0.08 + 0.84 * t), y = pc.height * (0.5 + 0.3 * Math.sin(t * Math.PI * 2.2));
+        wk.feed({ x, y, p: 1, tilt: 0, az: 0 });
+      }
+    };
+    draw();
+    if (app.pen.preset === 1) return;
+    // angle dial and tilt slider, each with a small picture of the nib
+    const row = el('div', 'nibrow');
+    const dial = el('div', 'dial', '<div class="nib"></div>');
+    const nib = dial.firstChild as HTMLElement;
+    const tilt = el('div', 'track tilt', '<div class="rail"></div>');
+    const tk = el('div', 'knob'); tilt.append(tk);
+    const thumb = el('div', 'nibthumb', '<div></div>');
+    const paint = () => {
+      nib.style.transform = `rotate(${app.pen.angle}deg)`;
+      tk.style.left = app.pen.tilt * 100 + '%';
+      const th = 3 + app.pen.tilt * 18, len = 34 * (1 - 0.5 * app.pen.tilt);
+      const d = thumb.firstChild as HTMLElement;
+      d.style.width = len + 'px'; d.style.height = th + 'px';
+      d.style.transform = `translate(-50%,-50%) rotate(${app.pen.angle}deg)`;
+      draw();
+    };
+    dial.addEventListener('pointerdown', (e) => { e.stopPropagation(); dial.setPointerCapture(e.pointerId); turn(e); });
+    dial.addEventListener('pointermove', (e) => { if (dial.hasPointerCapture(e.pointerId)) turn(e); });
+    dial.addEventListener('pointerup', () => app.savePrefs());
+    const turn = (e: PointerEvent) => {
+      const r = dial.getBoundingClientRect();
+      let a = (Math.atan2(e.clientY - r.top - r.height / 2, e.clientX - r.left - r.width / 2) * 180) / Math.PI;
+      a = ((a % 180) + 180) % 180; // a nib looks the same turned half way round
+      for (const s of [0, 45, 90, 135, 180]) if (Math.abs(a - s) < 3) a = s % 180;
+      app.pen.angle = Math.round(a); paint();
+    };
+    const setTilt = (e: PointerEvent) => { const r = tilt.getBoundingClientRect(); app.pen.tilt = clamp((e.clientX - r.left) / r.width); paint(); };
+    tilt.addEventListener('pointerdown', (e) => { e.stopPropagation(); tilt.setPointerCapture(e.pointerId); setTilt(e); });
+    tilt.addEventListener('pointermove', (e) => { if (tilt.hasPointerCapture(e.pointerId)) setTilt(e); });
+    tilt.addEventListener('pointerup', () => app.savePrefs());
+    row.append(dial, tilt, thumb);
+    box.append(row);
+    paint();
   }
   private renderToken = 0;
   private showGroup(g: number) {
@@ -270,7 +413,7 @@ export class UI {
       while (pending.length && performance.now() - t < 14) {
         const [c, id] = pending.shift()!;
         const g2 = ctx2d(c); g2.clearRect(0, 0, c.width, c.height);
-        previewStroke(g2, c.width, c.height, BRUSHES[id], { r: 244, g: 244, b: 246 }, undefined);
+        previewStroke(g2, c.width, c.height, BRUSHES[id], { r: 244, g: 244, b: 246 }, undefined, this.app.tool === 'paint' ? 'soft' : '');
         delete c.dataset.todo;
       }
       if (pending.length) requestAnimationFrame(work);
@@ -290,7 +433,7 @@ export class UI {
     s.brush = id;
     const m = s.mem?.[id];
     if (m) { s.size = m[0]; s.opacity = m[1]; }
-    else if (this.app.tool === 'brush') { s.size = BRUSHES[id].size; s.opacity = BRUSHES[id].opacity; }
+    else if (this.app.tool === 'brush' || this.app.tool === 'paint') { s.size = BRUSHES[id].size; s.opacity = BRUSHES[id].opacity; }
     this.app.savePrefs();
     this.refreshPads();
     for (const [bid, c] of this.previews) c.classList.toggle('sel', bid === id);
@@ -383,6 +526,7 @@ export class UI {
   }
   refreshColor() {
     this.drop.innerHTML = I.iconDrop(this.app.color);
+    this.refreshPads();
     if (this.colors.classList.contains('open')) this.drawSwatches();
   }
 
@@ -393,11 +537,44 @@ export class UI {
   private buildLayers() {
     const p = this.layers; p.id = 'layers';
     const head = el('div', 'head');
-    onTap(this.plusBtn, () => this.addLayer());
+    onTap(this.plusBtn, () => (STUDIO ? this.toggleAdd() : this.addLayer()));
     head.append(this.plusBtn);
     p.append(head, this.llist);
     p.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.root.append(p);
+  }
+  // Studio: what "+" can add, each on its own layer
+  private addMenu = el('div', 'panel');
+  private toggleAdd() {
+    const m = this.addMenu;
+    if (m.classList.contains('open')) { m.classList.remove('open'); return; }
+    if (!m.childElementCount) {
+      m.id = 'addmenu';
+      m.addEventListener('pointerdown', (e) => e.stopPropagation());
+      const go = (f: (ins: typeof import('./inserts'), app: App) => unknown) => async () => {
+        m.classList.remove('open'); this.closePanels();
+        const ins = await import('./inserts');
+        await f(ins, this.app);
+        this.refreshLayers();
+      };
+      const items: [string, () => void][] = [
+        [I.iconBlankLayer(), () => { m.classList.remove('open'); this.addLayer(); }],
+        [I.iconText(), go((x, a) => x.insertText(a))],
+        [I.iconImage(), go((x, a) => x.insertPhoto(a))],
+        [I.iconCamera(), go((x, a) => x.insertCamera(a))],
+        [I.iconPdf(), go((x, a) => x.insertPdf(a))],
+        [I.iconNote(), go((x, a) => x.insertNote(a))],
+        [I.iconTable(), go((x, a) => x.insertTable(a))],
+        [I.iconVideo(), go((x, a) => x.insertVideo(a))],
+        [I.iconAudio(), go((x, a) => x.insertAudio(a))],
+        [I.iconShape('square'), go((x, a) => x.insertShape(a, 'square'))],
+        [I.iconShape('circle'), go((x, a) => x.insertShape(a, 'circle'))],
+        [I.iconShape('triangle'), go((x, a) => x.insertShape(a, 'triangle'))],
+      ];
+      for (const [svg, f] of items) { const b = btn(svg); onTap(b, f); m.append(b); }
+      this.root.append(m);
+    }
+    m.classList.add('open');
   }
   private thumbSize() {
     const d = this.app.doc, H = 54, W = clamp((d.w / d.h) * H, 30, 110);
@@ -507,6 +684,7 @@ export class UI {
     const eye = btn(I.iconEye(l.visible)); onTap(eye, () => { l.visible = !l.visible; doc.emit('layers'); this.refreshLayers(); });
     const lock = btn(I.iconLock(l.locked)); onTap(lock, () => { l.locked = !l.locked; doc.emit('layers'); this.refreshLayers(); });
     const del = btn(I.iconTrash()); onTap(del, () => this.deleteLayer(l));
+    if (l.media) eye.addEventListener('pointerup', () => { if (!l.visible) l.media!.el.pause(); });
     if (doc.layers.length >= doc.maxLayers()) dup.classList.add('dim');
     m.append(dup, eye, lock, del);
     return m;
@@ -544,6 +722,10 @@ export class UI {
     const l = doc.newLayer(i + 1);
     if (!l) return;
     l.ctx.drawImage(src.canvas, 0, 0); l.opacity = src.opacity; l.touch();
+    if (src.media) {
+      const sm = src.media;
+      createMedia(sm.kind, sm.blob).then((m) => { m.m = sm.m.translate(24 / this.app.view.s / sm.m.a, 24 / this.app.view.s / sm.m.d); m.w = sm.w; m.h = sm.h; m.peaks = sm.peaks; l.media = m; renderMedia(l); doc.emit('pixels'); });
+    }
     this.push({ bytes: 0, undo: () => { doc.layers.splice(doc.indexOf(l), 1); doc.active = i; doc.emit('layers'); }, redo: () => { doc.layers.splice(i + 1, 0, l); doc.active = i + 1; doc.emit('layers'); } });
     this.menuFor = null;
     doc.emit('layers'); this.refreshLayers();
@@ -551,13 +733,15 @@ export class UI {
   private deleteLayer(l: Layer) {
     const doc = this.app.doc;
     const i = doc.indexOf(l);
+    l.media?.el.pause();
+    if (this.app.waveFor === l) this.app.waveFor = null;
     doc.layers.splice(i, 1);
     const added = doc.layers.length ? null : doc.newLayer(0);
     doc.active = Math.min(i, doc.layers.length - 1);
     this.push({
       bytes: 0,
       undo: () => { if (added) doc.layers.splice(doc.indexOf(added), 1); doc.layers.splice(i, 0, l); doc.active = i; doc.emit('layers'); },
-      redo: () => { doc.layers.splice(doc.indexOf(l), 1); if (added) doc.layers.push(added); doc.active = Math.min(i, doc.layers.length - 1); doc.emit('layers'); },
+      redo: () => { l.media?.el.pause(); doc.layers.splice(doc.indexOf(l), 1); if (added) doc.layers.push(added); doc.active = Math.min(i, doc.layers.length - 1); doc.emit('layers'); },
     });
     this.menuFor = null;
     doc.emit('layers'); this.refreshLayers();

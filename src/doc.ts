@@ -12,6 +12,8 @@ export class Layer {
   locked = false;
   opacity = 1;
   version = 0; // bumps on every pixel change (autosave + thumbnails)
+  /** Video or sound placed on this layer (Studio); its pixels are rendered from it. */
+  media?: import('./media').Media;
   constructor(w: number, h: number) {
     this.canvas = makeCanvas(w, h);
     this.ctx = ctx2d(this.canvas);

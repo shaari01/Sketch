@@ -298,11 +298,64 @@ const TIPS: Record<string, TipGen> = {
     });
   },
 
+  // palette-knife blades: long axis across the stroke, streaky paint density along it
+  blade: (res, p, r) => {
+    const n = 28, tab = Array.from({ length: n + 2 }, () => r());
+    const th = +(p.th ?? 0.3), st = +(p.streak ?? 0.3);
+    return fromAlpha(res, (x, y) => {
+      if (Math.abs(x) > 0.97 || Math.abs(y) > th) return 0;
+      const u = ((x + 1) / 2) * n, i = Math.floor(u), f = u - i, v = tab[i] + (tab[i + 1] - tab[i]) * smooth(f);
+      return smooth(((0.97 - Math.abs(x)) * res) / 3) * smooth(((th - Math.abs(y)) * res) / 3) * (1 - st + st * v);
+    });
+  },
+  trowel: (res, p, r) => {
+    const n = 22, tab = Array.from({ length: n + 2 }, () => r());
+    const st = +(p.streak ?? 0.25);
+    return fromAlpha(res, (x, y) => {
+      const u = (x + 1) / 2; // 0 heel … 1 point
+      const half = 0.42 * Math.pow(1 - u, 0.8) * smooth(u / 0.18);
+      if (Math.abs(y) > half || Math.abs(x) > 0.97) return 0;
+      const k = u * n, i = Math.floor(k), f = k - i, v = tab[i] + (tab[i + 1] - tab[i]) * smooth(f);
+      return smooth(((half - Math.abs(y)) * res) / 3) * (1 - st + st * v);
+    });
+  },
   knife: (res) => fromAlpha(res, (x, y) => {
     if (Math.abs(x) > 0.96 || Math.abs(y) > 0.3) return 0;
     return smooth((0.96 - Math.abs(x)) * res / 3) * smooth((0.3 - Math.abs(y)) * res / 3) * (0.75 + 0.25 * smooth((-y + 0.3) / 0.6));
   }),
 };
+
+// Softened tips for the colouring brush: shrunk a little, then blurred, so every edge feathers.
+const softCache = new WeakMap<HTMLCanvasElement, HTMLCanvasElement>();
+export function softTip(tip: HTMLCanvasElement): HTMLCanvasElement {
+  let c = softCache.get(tip);
+  if (c) return c;
+  const R = tip.width;
+  c = makeCanvas(R, R);
+  const g = ctx2d(c, { willReadFrequently: true });
+  const k = 0.74;
+  g.drawImage(tip, (R * (1 - k)) / 2, (R * (1 - k)) / 2, R * k, R * k);
+  const img = g.getImageData(0, 0, R, R), d = img.data;
+  const a = new Float32Array(R * R), b = new Float32Array(R * R);
+  for (let i = 0; i < R * R; i++) a[i] = d[i * 4 + 3];
+  const rad = Math.max(1, Math.round(R * 0.07));
+  const pass = (src: Float32Array, dst: Float32Array, horiz: boolean) => {
+    for (let o = 0; o < R; o++) {
+      let acc = 0;
+      const at = (i: number) => (horiz ? src[o * R + clamp(i, 0, R - 1)] : src[clamp(i, 0, R - 1) * R + o]);
+      for (let i = -rad; i <= rad; i++) acc += at(i);
+      for (let i = 0; i < R; i++) {
+        (horiz ? (dst[o * R + i] = acc / (2 * rad + 1)) : (dst[i * R + o] = acc / (2 * rad + 1)));
+        acc += at(i + rad + 1) - at(i - rad);
+      }
+    }
+  };
+  for (let it = 0; it < 3; it++) { pass(a, b, true); pass(b, a, false); }
+  for (let i = 0; i < R * R; i++) { d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = 255; d[i * 4 + 3] = a[i]; }
+  g.putImageData(img, 0, 0);
+  softCache.set(tip, c);
+  return c;
+}
 
 // Tip cache: one bitmap per (brush tip, resolution).
 const tipCache = new Map<string, HTMLCanvasElement>();
@@ -313,6 +366,7 @@ export function getTip(spec: TipSpec, size: number): HTMLCanvasElement {
   for (const r of RES) if (r >= want) { res = r; break; }
   // procedural detail tips look wrong when generated tiny
   if (spec.shape !== 'round' && spec.shape !== 'chisel' && spec.shape !== 'square') res = Math.max(res, 64);
+  if (spec.shape === 'blade' || spec.shape === 'trowel') res = Math.max(res, 128);
   const key = JSON.stringify(spec) + '@' + res;
   let c = tipCache.get(key);
   if (!c) {
@@ -552,3 +606,26 @@ add(9, { shape: 'sparkle' }, { ...FX, size: 16, flow: 0.9, spacing: 0.9, scatter
 
 export const GROUP_COUNT = 10;
 export const brushesIn = (g: number) => BRUSHES.filter((b) => b.group === g);
+
+// ---------------------------------------------------------------- palette knives (Studio)
+const KN: Partial<Brush> = { opacity: 1, flow: 0.6, spacing: 0.05, pSize: 0.15, pOpacity: 0.2, minSize: 0.6, angleMode: 'dir', angle: 90, taperStart: 0, taperEnd: 0, wet: 0.18 };
+const knifeBrush = (tip: TipSpec, o: Partial<Brush>): Brush => ({ ...D, ...KN, ...o, tip: { seed: seedCounter++, ...tip }, id: 0, group: -1 });
+export const KNIVES: Brush[] = [
+  knifeBrush({ shape: 'blade', th: 0.24, streak: 0.32 }, { size: 36 }),
+  knifeBrush({ shape: 'blade', th: 0.42, streak: 0.22 }, { size: 16 }),
+  knifeBrush({ shape: 'trowel', streak: 0.3 }, { size: 34, angle: 70 }),
+  knifeBrush({ shape: 'blade', th: 0.3, streak: 0.75 }, { size: 32, flow: 0.8, grain: G('rough', 0.42, 1, 0.3), wet: 0.08 }),
+  knifeBrush({ shape: 'blade', th: 0.4, streak: 0.18 }, { size: 46, flow: 1, wet: 0.3 }),
+];
+KNIVES.forEach((b, i) => (b.id = i));
+/** Height of the paint ridge the knife leaves, in document px. */
+export const knifeRelief = (size: number) => clamp(size * 0.09, 1.6, 9);
+
+// ---------------------------------------------------------------- calligraphy pen (Studio)
+export interface PenOpts { preset: number; angle: number; tilt: number }
+export const PEN_PRESETS: PenOpts[] = [
+  { preset: 0, angle: 12, tilt: 0.05 },  // free calligraphy: nib almost horizontal
+  { preset: 1, angle: 0, tilt: 0 },      // round nib
+  { preset: 2, angle: 45, tilt: 0.25 },  // hand lettering: angle and slant adjustable
+];
+export const PEN_BRUSH: Brush = { ...D, size: 14, pSize: 0, pOpacity: 0, taperStart: 0, taperEnd: 0, tip: { shape: 'round', hard: 1, seed: 1 }, id: 0, group: -1 };

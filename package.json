@@ -3,7 +3,8 @@
   "version": "1.0.0",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -p . && vite build",
+    "build": "tsc -p . && vite build && vite build --mode studio",
+    "dev:studio": "vite --mode studio",
     "preview": "vite preview"
   },
   "devDependencies": {
@@ -12,8 +13,10 @@
     "vite-plugin-pwa": "^2.0.0"
   },
   "dependencies": {
+    "@fontsource/ibm-plex-sans-arabic": "^5.3.1",
     "ag-psd": "^34.2.5",
-    "pdf-lib": "^1.17.1"
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^4.10.38"
   },
   "private": true,
   "type": "module"

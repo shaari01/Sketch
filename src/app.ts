@@ -1,16 +1,19 @@
 // Application controller: state, rendering loop, canvas input and gestures.
 import { Doc, Layer, History, snap, replaceLayerPixels, Cmd } from './doc';
-import { BRUSHES } from './brushes';
+import { BRUSHES, KNIVES, PEN_BRUSH, PEN_PRESETS, PenOpts } from './brushes';
+import { STUDIO } from './config';
+import { cutLayer } from './cutter';
+import { renderMedia, playing, hitMedia, mediaCorners } from './media';
 import { StrokeEngine, Tool, InPt } from './stroke';
 import { View, composite, FloatLayer } from './view';
 import { RGB, clamp, makeCanvas, ctx2d, Rect, isTouchDevice, hex, parseHex } from './util';
 import { saveDoc, prefs } from './storage';
 import type { UI } from './ui';
 
-export interface ToolSet { brush: number; size: number; opacity: number }
+export interface ToolSet { brush: number; size: number; opacity: number; smooth: number }
 
 interface Primary {
-  id: number; type: string; mode: 'pending' | 'draw' | 'pick' | 'xform' | 'resize' | 'pan' | 'inert';
+  id: number; type: string; mode: 'pending' | 'draw' | 'pick' | 'xform' | 'resize' | 'pan' | 'inert' | 'scrub';
   sx: number; sy: number; t0: number; moved: boolean; buf: InPt[]; timer: number;
   lx: number; ly: number;
 }
@@ -30,7 +33,9 @@ export class App {
   tools: Record<Tool, ToolSet>;
   color: RGB;
   recent: string[];
-  stabilize: number;
+  pen: PenOpts;
+  /** Sound layer whose waveform bar is showing. */
+  waveFor: Layer | null = null;
   float: Float | null = null;
   resizeMode = false;
   resizeDrag: { x0: number; y0: number; x1: number; y1: number; h: string } | null = null;
@@ -52,15 +57,25 @@ export class App {
     this.g = this.canvas.getContext('2d', { alpha: false, desynchronized: true }) as CanvasRenderingContext2D;
     this.engine = new StrokeEngine(doc, this.history);
     const def = (g: number, i: number) => BRUSHES.filter((b) => b.group === g)[i].id;
-    this.tools = prefs.load('tools', {
-      brush: { brush: def(1, 6), size: 10, opacity: 1 },
-      eraser: { brush: def(5, 2), size: 40, opacity: 1 },
-      smudge: { brush: def(5, 0), size: 50, opacity: 0.75 },
-    });
-    for (const t of ['brush', 'eraser', 'smudge'] as Tool[]) if (!BRUSHES[this.tools[t].brush]) this.tools[t].brush = 0;
+    const defaults: Record<Tool, ToolSet> = {
+      pen: { brush: 0, size: 14, opacity: 1, smooth: 0.66 },
+      brush: { brush: def(1, 6), size: 10, opacity: 1, smooth: 0.62 },
+      paint: { brush: def(2, 0), size: 44, opacity: 0.85, smooth: 0.6 },
+      knife: { brush: 0, size: 36, opacity: 1, smooth: 0.58 },
+      smudge: { brush: def(5, 0), size: 50, opacity: 0.75, smooth: 0.55 },
+      eraser: { brush: def(5, 2), size: 40, opacity: 1, smooth: 0.5 },
+      cutter: { brush: 0, size: 2, opacity: 1, smooth: 0.6 },
+    };
+    const saved = prefs.load<Partial<Record<Tool, Partial<ToolSet>>>>('tools', {});
+    this.tools = {} as Record<Tool, ToolSet>;
+    for (const t of Object.keys(defaults) as Tool[]) this.tools[t] = { ...defaults[t], ...(saved[t] ?? {}) };
+    const legacy = prefs.load<number | null>('stab', null); // single smoothing setting of earlier versions
+    if (legacy !== null && saved.brush && saved.brush.smooth === undefined) this.tools.brush.smooth = 0.5 + legacy * 0.3;
+    for (const t of ['brush', 'paint', 'eraser', 'smudge'] as Tool[]) if (!BRUSHES[this.tools[t].brush]) this.tools[t].brush = 0;
+    if (!KNIVES[this.tools.knife.brush]) this.tools.knife.brush = 0;
+    this.pen = { ...PEN_PRESETS[0], ...prefs.load('pen', {}) };
     this.color = parseHex(prefs.load('color', '#000000'));
     this.recent = prefs.load('recent', ['#000000']);
-    this.stabilize = prefs.load('stab', 0.6);
     doc.on(() => { this.dirtySave = true; this.requestRender(); });
     this.history.onChange = () => { this.dirtySave = true; };
     this.resize();
@@ -74,10 +89,14 @@ export class App {
   }
 
   get set() { return this.tools[this.tool]; }
-  get brush() { return BRUSHES[this.set.brush]; }
+  get brush() {
+    if (this.tool === 'knife') return KNIVES[this.set.brush] ?? KNIVES[0];
+    if (this.tool === 'pen' || this.tool === 'cutter') return PEN_BRUSH;
+    return BRUSHES[this.set.brush];
+  }
   savePrefs() {
     prefs.save('tools', this.tools); prefs.save('color', hex(this.color));
-    prefs.save('recent', this.recent); prefs.save('stab', this.stabilize);
+    prefs.save('recent', this.recent); prefs.save('pen', this.pen);
   }
   autosave(force = false) {
     if (!this.dirtySave || this.engine.active) return;
@@ -96,6 +115,7 @@ export class App {
   requestRender() { this.dirtyRender = true; }
   private loop = () => {
     if (this.engine.active) { this.engine.flush(); this.dirtyRender = true; }
+    for (const l of this.doc.layers) if (l.media && playing(l.media)) { if (l.media.kind === 'video') renderMedia(l); this.dirtyRender = true; }
     if (this.dirtyRender) {
       this.dirtyRender = false;
       composite(this.g, this.doc, this.view, this.dpr, this.vw, this.vh, this.floatLayer());
@@ -165,11 +185,79 @@ export class App {
       g.save(); g.strokeStyle = '#4a5260'; g.lineWidth = 1.6 * d;
       g.beginPath(); g.arc(h.rot.x * d, h.rot.y * d, 4.2 * d, -2.5, 1.6); g.stroke(); g.restore();
     }
+    if (this.engine.active && this.tool === 'cutter' && this.engine.cutPts.length > 1) {
+      const d = this.dpr;
+      g.beginPath();
+      this.engine.cutPts.forEach((q, i) => { const p = this.view.toScreen(q.x, q.y); i ? g.lineTo(p.x * d, p.y * d) : g.moveTo(p.x * d, p.y * d); });
+      g.lineCap = 'round'; g.lineJoin = 'round';
+      g.lineWidth = 3.2 * d; g.strokeStyle = 'rgba(0,0,0,.5)'; g.setLineDash([]); g.stroke();
+      g.lineWidth = 1.6 * d; g.strokeStyle = '#ff4d4d'; g.setLineDash([7 * d, 5 * d]); g.stroke(); g.setLineDash([]);
+    }
+    if (this.waveFor) this.drawWave(g);
     if (this.resizeMode) {
       const r = this.resizeHandles();
       this.poly(g, r.rect);
       for (const [k, p] of Object.entries(r.handles)) this.handleDot(g, p.x, p.y, k.length === 2 ? 9 : 7, k.length === 2);
     }
+  }
+
+  // ---------------------------------------------------------------- sound: waveform bar with finger scrubbing
+  waveRect() {
+    const l = this.waveFor;
+    if (!l?.media || this.doc.indexOf(l) < 0) return null;
+    const pts = mediaCorners(l.media).map((p) => this.view.toScreen(p.x, p.y));
+    const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
+    const cx = (Math.min(...xs) + Math.max(...xs)) / 2;
+    const w = Math.min(this.vw - 24, 300), h = 56;
+    let y = Math.max(...ys) + 14;
+    if (y + h > this.vh - 10) y = Math.min(...ys) - 14 - h;
+    return { x: Math.max(12, Math.min(this.vw - 12 - w, cx - w / 2)), y, w, h };
+  }
+  private drawWave(g: CanvasRenderingContext2D) {
+    const r = this.waveRect(), m = this.waveFor?.media;
+    if (!r || !m) return;
+    const d = this.dpr;
+    g.save(); g.scale(d, d);
+    g.shadowColor = 'rgba(0,0,0,.45)'; g.shadowBlur = 16; g.shadowOffsetY = 5;
+    g.fillStyle = 'rgba(28,30,36,.9)'; g.beginPath(); g.roundRect(r.x, r.y, r.w, r.h, 14); g.fill();
+    g.shadowColor = 'transparent';
+    const n = m.peaks?.length ?? 64, pad = 12, bw = (r.w - pad * 2) / n, mid = r.y + r.h / 2;
+    const dur = m.el.duration || 1, t = (m.el.currentTime || 0) / dur;
+    for (let i = 0; i < n; i++) {
+      const v = m.peaks ? m.peaks[i] : 0.25 + 0.2 * Math.abs(Math.sin(i * 0.7));
+      const hh = Math.max(2, v * (r.h - 18));
+      g.fillStyle = i / n < t ? '#3ee0a0' : 'rgba(255,255,255,.42)';
+      g.fillRect(r.x + pad + i * bw + bw * 0.18, mid - hh / 2, Math.max(1, bw * 0.64), hh);
+    }
+    const px = r.x + pad + (r.w - pad * 2) * t;
+    g.fillStyle = '#fff'; g.beginPath(); g.roundRect(px - 1.5, r.y + 6, 3, r.h - 12, 1.5); g.fill();
+    g.restore();
+  }
+  private scrubTo(x: number) {
+    const r = this.waveRect(), m = this.waveFor?.media;
+    if (!r || !m || !isFinite(m.el.duration)) return;
+    m.el.currentTime = clamp((x - r.x - 12) / (r.w - 24)) * m.el.duration;
+    this.requestRender();
+  }
+  /** Tap on a video or sound: play / pause. */
+  private toggleMedia(l: Layer) {
+    const m = l.media!;
+    if (playing(m)) m.el.pause();
+    else {
+      for (const o of this.doc.layers) if (o !== l && o.media && playing(o.media)) { o.media.el.pause(); renderMedia(o); }
+      m.el.play().catch(() => {});
+      m.el.onpause = m.el.onended = () => { renderMedia(l); this.requestRender(); };
+    }
+    if (m.kind === 'audio') this.waveFor = l;
+    setTimeout(() => { renderMedia(l); this.requestRender(); }, 40);
+    this.requestRender();
+  }
+  mediaLayerAt(x: number, y: number): Layer | null {
+    for (let i = this.doc.layers.length - 1; i >= 0; i--) {
+      const l = this.doc.layers[i];
+      if (l.visible && l.media && hitMedia(l.media, x, y)) return l;
+    }
+    return null;
   }
 
   // ---------------------------------------------------------------- feedback
@@ -245,6 +333,13 @@ export class App {
     this.requestRender();
     if (f.tx === 0 && f.ty === 0 && f.sx === 1 && f.sy === 1 && f.rot === 0) return;
     const l = f.layer, m = this.floatMatrix(f);
+    if (l.media) {
+      const med = l.media, m0 = med.m, m1 = m.multiply(m0);
+      const set = (x: DOMMatrix) => { med.m = x; renderMedia(l); this.doc.emit('pixels'); };
+      set(m1);
+      this.history.push({ bytes: 0, undo: () => set(m0), redo: () => set(m1) });
+      return;
+    }
     const before = snap(l);
     const tmp = makeCanvas(this.doc.w, this.doc.h), tg = ctx2d(tmp);
     tg.drawImage(l.canvas, 0, 0);
@@ -334,7 +429,16 @@ export class App {
       if (!d.layers.length) { d.newLayer(0); this.ui.refreshLayers(); }
       d.active = 0; this.ui.refreshLayers();
     }
-    const l = d.layers[d.active];
+    let l = d.layers[d.active];
+    if (l.media && this.tool !== 'cutter') {
+      // a video or sound layer is not painted on: the stroke goes onto a fresh layer above it
+      const n = d.newLayer(d.active + 1);
+      if (!n) { this.flashIcon('lock'); return null; }
+      const i = d.indexOf(n);
+      this.history.push({ bytes: 0, undo: () => { d.layers.splice(d.indexOf(n), 1); d.active = Math.min(i - 1, d.layers.length - 1); d.emit('layers'); }, redo: () => { d.layers.splice(i, 0, n); d.active = i; d.emit('layers'); } });
+      this.ui.refreshLayers();
+      l = n;
+    }
     if (l.locked) { this.flashIcon('lock'); return null; }
     if (!l.visible) { this.flashIcon('eye'); return null; }
     return l;
@@ -345,7 +449,7 @@ export class App {
     if (!l) { pr.mode = 'inert'; return false; }
     this.ui.closePanels();
     const set = this.set;
-    this.engine.begin(l, this.tool, this.brush, { size: set.size, opacity: set.opacity }, this.color, this.stabilize, this.view.s, pr.type === 'pen');
+    this.engine.begin(l, this.tool, this.brush, { size: set.size, opacity: set.opacity, smooth: set.smooth, pen: this.pen }, this.color, this.view.s, pr.type === 'pen');
     pr.mode = 'draw';
     for (const q of pr.buf) this.engine.add(q);
     pr.buf = [];
@@ -353,8 +457,20 @@ export class App {
   }
   private endStroke() {
     if (!this.engine.active) return;
+    if (this.tool === 'cutter') {
+      this.engine.end();
+      const l = this.doc.activeLayer;
+      const pts = this.engine.cutPts;
+      this.engine.cutPts = [];
+      if (l && !l.locked && !l.media) {
+        const r = cutLayer(this.doc, l, pts, Math.max(1.5, 1.6 / this.view.s));
+        if (r) { this.history.push(r.cmd); this.ui.refreshLayers(); }
+      }
+      this.requestRender();
+      return;
+    }
     const changed = this.engine.end();
-    if (changed && this.tool === 'brush') {
+    if (changed && this.tool !== 'eraser' && this.tool !== 'smudge') {
       const h = hex(this.color);
       if (this.recent[0] !== h) this.useColor(this.color, true);
     }
@@ -429,6 +545,10 @@ export class App {
     if ((e.pointerType === 'mouse' && e.button === 1) || this.space) { pr.mode = 'pan'; return; }
     if (e.altKey) { pr.mode = 'pick'; this.pickAt(e.clientX, e.clientY, true); return; }
 
+    if (this.waveFor) {
+      const r = this.waveRect();
+      if (r && e.clientX >= r.x && e.clientX <= r.x + r.w && e.clientY >= r.y && e.clientY <= r.y + r.h) { pr.mode = 'scrub'; this.scrubTo(e.clientX); return; }
+    }
     // transform handles take priority
     if (this.float) {
       const hit = this.hitXform(e.clientX, e.clientY);
@@ -450,6 +570,9 @@ export class App {
     pr.buf.push(...this.coalesced(e));
     pr.timer = window.setTimeout(() => {
       if (this.primary === pr && pr.mode === 'pending' && !pr.moved) {
+        // a long press on a video or sound selects it for moving and scaling
+        const d = this.view.toDoc(pr.lx, pr.ly), ml = this.mediaLayerAt(d.x, d.y);
+        if (ml) { pr.mode = 'inert'; this.waveFor = null; this.startFloat(this.doc.indexOf(ml)); return; }
         pr.mode = 'pick';
         this.pickAt(pr.lx, pr.ly, true);
       }
@@ -488,6 +611,7 @@ export class App {
         for (const q of this.coalesced(e)) this.engine.add(q);
         break;
       case 'pick': this.pickAt(e.clientX, e.clientY, false); break;
+      case 'scrub': this.scrubTo(e.clientX); break;
       case 'pan': this.view.x += dx; this.view.y += dy; this.requestRender(); break;
       case 'xform': this.dragXform(e.clientX, e.clientY); break;
       case 'resize': this.dragResize(e.clientX, e.clientY); break;
@@ -550,6 +674,9 @@ export class App {
       return;
     }
     if (this.resizeMode) { this.endResize(); return; }
+    const ml = this.mediaLayerAt(p.x, p.y);
+    if (ml) { this.toggleMedia(ml); return; }
+    if (this.waveFor) { this.waveFor = null; this.requestRender(); return; }
     const i = this.layerAt(p.x, p.y);
     if (i >= 0) this.startFloat(i);
   }
