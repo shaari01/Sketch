@@ -1,6 +1,6 @@
 // Application controller: state, rendering loop, canvas input and gestures.
 import { Doc, Layer, History, snap, replaceLayerPixels, Cmd } from './doc';
-import { BRUSHES, KNIVES, PEN_BRUSH, PEN_PRESETS, PenOpts } from './brushes';
+import { BRUSHES, KNIVES, PEN_BRUSH, PEN_PRESETS, PenOpts, TOOL_GROUPS } from './brushes';
 import { STUDIO } from './config';
 import { cutLayer } from './cutter';
 import { renderMedia, playing, hitMedia, mediaCorners } from './media';
@@ -9,7 +9,7 @@ import { View, composite, FloatLayer } from './view';
 import { RGB, clamp, makeCanvas, ctx2d, Rect, isTouchDevice, hex, parseHex, rgbStr } from './util';
 import { P, boxCorners, isAffine, affineOf, drawQuad, inQuad } from './warp';
 import { modifiers, wasModifier, markModifier, heldIds } from './mods';
-import { ShapeKind, shapeBox, lineEnds, tracePath } from './shapes';
+import { ShapeKind, shapeBox, lineEnds, tracePath, isLine, linePoints } from './shapes';
 import { saveDoc, prefs } from './storage';
 import type { UI } from './ui';
 
@@ -21,7 +21,7 @@ interface Primary {
   lx: number; ly: number;
 }
 /** Layers lifted for moving, scaling, turning and distorting: their content box mapped onto the quad q. */
-interface Float { layers: Layer[]; box: Rect; q: P[]; distort: boolean }
+interface Float { layers: Layer[]; box: Rect; q: P[]; distort: boolean; mergeInto?: Layer }
 const sub = (a: P, b: P): P => ({ x: a.x - b.x, y: a.y - b.y });
 const addv = (a: P, v: P, k = 1): P => ({ x: a.x + v.x * k, y: a.y + v.y * k });
 const dot = (a: P, b: P) => a.x * b.x + a.y * b.y;
@@ -72,20 +72,27 @@ export class App {
     this.engine = new StrokeEngine(doc, this.history);
     const def = (g: number, i: number) => BRUSHES.filter((b) => b.group === g)[i].id;
     const defaults: Record<Tool, ToolSet> = {
-      pen: { brush: 0, size: 14, opacity: 1, smooth: 0.66 },
+      pen: { brush: -1, size: 14, opacity: 1, smooth: 0.66 },
       brush: { brush: def(1, 6), size: 10, opacity: 1, smooth: 0.62 },
       paint: { brush: def(2, 0), size: 44, opacity: 1, smooth: 0.6 },
       knife: { brush: 0, size: 36, opacity: 1, smooth: 0.58 },
       smudge: { brush: def(5, 0), size: 50, opacity: 0.75, smooth: 0.55 },
       eraser: { brush: def(5, 2), size: 40, opacity: 1, smooth: 0.5 },
       cutter: { brush: 0, size: 2, opacity: 1, smooth: 0.6 },
+      airbrush: { brush: def(5, 0), size: 60, opacity: 1, smooth: 0.55 },
+      sponge: { brush: def(6, 3), size: 70, opacity: 1, smooth: 0.5 },
+      ruler: { brush: 0, size: 6, opacity: 1, smooth: 0.5 },
     };
     const saved = prefs.load<Partial<Record<Tool, Partial<ToolSet>>>>('tools', {});
     this.tools = {} as Record<Tool, ToolSet>;
     for (const t of Object.keys(defaults) as Tool[]) this.tools[t] = { ...defaults[t], ...(saved[t] ?? {}) };
     const legacy = prefs.load<number | null>('stab', null); // single smoothing setting of earlier versions
     if (legacy !== null && saved.brush && saved.brush.smooth === undefined) this.tools.brush.smooth = 0.5 + legacy * 0.3;
-    for (const t of ['brush', 'paint', 'eraser', 'smudge'] as Tool[]) if (!BRUSHES[this.tools[t].brush]) this.tools[t].brush = 0;
+    for (const t of ['brush', 'paint', 'eraser', 'smudge', 'airbrush', 'sponge'] as Tool[]) {
+      const b = BRUSHES[this.tools[t].brush];
+      // each tool keeps only its own brush families
+      if (!b || (STUDIO && !TOOL_GROUPS[t].includes(b.group))) this.tools[t].brush = defaults[t].brush;
+    }
     if (!KNIVES[this.tools.knife.brush]) this.tools.knife.brush = 0;
     // paint is laid opaque now: earlier versions kept it slightly see-through
     if (!prefs.load('opaquePaint', false)) { this.tools.paint.opacity = 1; delete (this.tools.paint as any).mem; prefs.save('opaquePaint', true); }
@@ -107,7 +114,8 @@ export class App {
   get set() { return this.tools[this.tool]; }
   get brush() {
     if (this.tool === 'knife') return KNIVES[this.set.brush] ?? KNIVES[0];
-    if (this.tool === 'pen' || this.tool === 'cutter') return PEN_BRUSH;
+    if (this.tool === 'pen') { const b = BRUSHES[this.set.brush]; return b && b.group === 1 ? b : PEN_BRUSH; }
+    if (this.tool === 'cutter' || this.tool === 'ruler') return PEN_BRUSH;
     return BRUSHES[this.set.brush];
   }
   savePrefs() {
@@ -191,9 +199,7 @@ export class App {
       const d = this.dpr, S = this.shapeDrag;
       g.save();
       g.setTransform(new DOMMatrix([d, 0, 0, d, 0, 0]).multiplySelf(this.view.matrix()));
-      g.fillStyle = g.strokeStyle = rgbStr(this.color);
-      this.traceShape(g, S);
-      if (this.shape === 'line') { g.lineCap = 'round'; g.lineWidth = this.lineWidth(); g.stroke(); } else g.fill();
+      this.paintShape(g, S);
       g.restore();
     }
     if (this.engine.active && this.tool === 'cutter' && this.engine.cutPts.length > 1) {
@@ -283,12 +289,15 @@ export class App {
     this.requestRender();
   }
 
-  /**
-   * Studio: first tap takes the tool, the second opens its settings, the third puts it down
-   * (no tool in hand: the finger moves the view and arranges layers).
-   */
+  private lastShape: ShapeKind = 'line';
+  /** Sketch: a second tap opens the settings. Studio: the tools cup handles the settings; this only takes the tool. */
   setTool(t: Tool) {
     this.commitFloat(); this.endResize();
+    if (STUDIO) {
+      this.tool = t; this.idle = false; this.shape = t === 'ruler' ? this.lastShape : null;
+      this.ui.refreshTools(); this.ui.refreshPads();
+      return;
+    }
     if (this.tool === t && !this.idle && !this.shape) {
       if (STUDIO && this.ui.brushesOpen()) { this.ui.closePanels(); this.idle = true; this.ui.refreshTools(); return; }
       this.ui.toggleBrushes(); return;
@@ -300,8 +309,15 @@ export class App {
   /** Arm a ruler shape (null to put the ruler away). */
   armShape(k: ShapeKind | null) {
     this.commitFloat(); this.endResize();
+    if (k) { this.tool = 'ruler'; this.idle = false; this.lastShape = k; }
     this.shape = k;
-    this.ui.refreshTools();
+    this.ui.refreshTools(); this.ui.refreshPads();
+  }
+  /** Studio: no tool in hand (a double tap on the tools cup). */
+  putDown() {
+    this.commitFloat(); this.endResize();
+    this.idle = true; this.shape = null;
+    this.ui.closePanels(); this.ui.refreshTools();
   }
 
   useColor(c: RGB, remember = false) {
@@ -361,6 +377,27 @@ export class App {
     this.ui.refreshLayers();
     this.requestRender();
   }
+  /** Lay a placed piece into the layer under it, as one undoable step. */
+  private settle(f: Float, still: boolean) {
+    const doc = this.doc, tmp = f.layers[0], target = f.mergeInto!;
+    const ti = doc.indexOf(tmp);
+    if (ti >= 0) doc.layers.splice(ti, 1);
+    if (doc.indexOf(target) < 0) return;
+    const before = snap(target);
+    const g = target.ctx;
+    g.save(); g.imageSmoothingQuality = 'high';
+    if (still) g.drawImage(tmp.canvas, 0, 0);
+    else if (isAffine(f.q)) { g.setTransform(affineOf(f.box, f.q)); g.drawImage(tmp.canvas, 0, 0); }
+    else drawQuad(g, tmp.canvas, f.box, f.q, 32);
+    g.restore();
+    tmp.canvas.width = tmp.canvas.height = 1;
+    const after = snap(target);
+    target.touch();
+    doc.active = doc.indexOf(target);
+    this.history.push({ bytes: before.data.length * 2, undo() { replaceLayerPixels(target, before); doc.emit('pixels'); }, redo() { replaceLayerPixels(target, after); doc.emit('pixels'); } });
+    doc.emit('layers');
+    this.ui.refreshLayers();
+  }
   floatHas(l: Layer) { return !!this.float?.layers.includes(l); }
   commitFloat() {
     const f = this.float;
@@ -368,7 +405,9 @@ export class App {
     this.float = null;
     this.requestRender();
     const q0 = boxCorners(f.box);
-    if (f.q.every((p, i) => Math.hypot(p.x - q0[i].x, p.y - q0[i].y) < 0.01)) return;
+    const still = f.q.every((p, i) => Math.hypot(p.x - q0[i].x, p.y - q0[i].y) < 0.01);
+    if (f.mergeInto) { this.settle(f, still); return; }
+    if (still) return;
     const m = isAffine(f.q) ? affineOf(f.box, f.q) : null;
     const undo: (() => void)[] = [], redo: (() => void)[] = [];
     let bytes = 0;
@@ -402,33 +441,60 @@ export class App {
   }
 
   // ---------------------------------------------------------------- ruler shapes
-  private lineWidth() { return Math.max(2, this.tools.pen.size); }
+  private lineWidth() { return Math.max(1, this.tools.ruler.size); }
   private traceShape(g: CanvasRenderingContext2D, S: { a: P; b: P; shift: boolean; alt: boolean }) {
-    if (this.shape === 'line') {
+    if (isLine(this.shape!)) {
       const [p, q] = lineEnds(S.a, S.b, S.shift, S.alt);
-      g.beginPath(); g.moveTo(p.x, p.y); g.lineTo(q.x + 0.01, q.y);
+      const pts = linePoints(this.shape!, p, q, this.lineWidth());
+      g.beginPath(); pts.forEach((r, i) => (i ? g.lineTo(r.x, r.y) : g.moveTo(r.x, r.y)));
+      if (pts.length === 2) g.lineTo(q.x + 0.01, q.y);
     } else tracePath(g, this.shape!, shapeBox(this.shape!, S.a, S.b, S.shift, S.alt));
+  }
+  private paintShape(g: CanvasRenderingContext2D, S: { a: P; b: P; shift: boolean; alt: boolean }) {
+    g.globalAlpha = this.tools.ruler.opacity;
+    g.fillStyle = g.strokeStyle = rgbStr(this.color);
+    this.traceShape(g, S);
+    if (isLine(this.shape!)) { g.lineCap = 'round'; g.lineJoin = 'round'; g.lineWidth = this.lineWidth(); g.stroke(); } else g.fill();
+    g.globalAlpha = 1;
   }
   private placeShape() {
     const S = this.shapeDrag; this.shapeDrag = null;
     if (!S || !this.shape || Math.hypot(S.b.x - S.a.x, S.b.y - S.a.y) * this.view.s < 4) { this.requestRender(); return; }
-    const doc = this.doc;
-    const l = doc.newLayer(doc.active + 1);
-    if (!l) { this.ui.flashPlus(); return; }
-    const g = l.ctx;
-    g.save(); g.fillStyle = g.strokeStyle = rgbStr(this.color);
-    this.traceShape(g, S);
-    if (this.shape === 'line') { g.lineCap = 'round'; g.lineWidth = this.lineWidth(); g.stroke(); } else g.fill();
-    g.restore(); l.touch();
-    const i = doc.indexOf(l);
-    this.history.push({
-      bytes: doc.w * doc.h * 4,
-      undo: () => { doc.layers.splice(doc.indexOf(l), 1); doc.active = Math.min(i - 1, doc.layers.length - 1); doc.emit('layers'); },
-      redo: () => { doc.layers.splice(i, 0, l); doc.active = i; doc.emit('layers'); },
-    });
-    doc.emit('layers');
-    this.startFloat(i);
+    this.placeOnLayer((l) => { l.ctx.save(); this.paintShape(l.ctx, S); l.ctx.restore(); });
   }
+  /**
+   * New content (a shape, a picture, text…) goes onto the layer in hand: it floats above it for placing,
+   * and settles into it when the frame is let go. Only when that layer cannot take it does it get its own layer.
+   */
+  placeOnLayer(fill: (l: Layer) => void): Layer | null {
+    const doc = this.doc;
+    this.commitFloat(); this.endResize();
+    const target = doc.layers[doc.active];
+    if (!target || target.media || target.locked || !target.visible) {
+      const l = doc.newLayer(doc.active + 1);
+      if (!l) { this.ui.flashPlus(); return null; }
+      fill(l); l.touch();
+      const i = doc.indexOf(l);
+      this.history.push({
+        bytes: doc.w * doc.h * 4,
+        undo: () => { doc.layers.splice(doc.indexOf(l), 1); doc.active = Math.min(i - 1, doc.layers.length - 1); doc.emit('layers'); },
+        redo: () => { doc.layers.splice(i, 0, l); doc.active = i; doc.emit('layers'); },
+      });
+      doc.emit('layers');
+      this.startFloat(i);
+      return l;
+    }
+    const tmp = new Layer(doc.w, doc.h);
+    const ti = doc.indexOf(target) + 1;
+    doc.layers.splice(ti, 0, tmp);
+    fill(tmp); tmp.touch();
+    this.startFloat(ti);
+    if (!this.float) { doc.layers.splice(doc.indexOf(tmp), 1); doc.active = doc.indexOf(target); doc.emit('layers'); return null; }
+    this.float.mergeInto = target;
+    doc.emit('layers');
+    return target;
+  }
+
 
   // ---------------------------------------------------------------- canvas resize from the background layer
   startResize() { this.commitFloat(); this.resizeMode = true; this.requestRender(); }

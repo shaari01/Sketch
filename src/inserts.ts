@@ -12,6 +12,8 @@ const hasRtl = (s: string) => /[֐-ࣿיִ-ﻼ]/.test(s);
 
 // ---------------------------------------------------------------- placing a new layer
 function addLayer(app: App, fill: (l: Layer) => void, select = true): Layer | null {
+  // pictures, text, notes, tables and PDFs go onto the layer in hand; only video and sound get their own
+  if (select) return app.placeOnLayer(fill);
   const doc = app.doc;
   app.commitFloat(); app.endResize();
   const l = doc.newLayer(doc.active + 1);

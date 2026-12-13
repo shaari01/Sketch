@@ -607,6 +607,11 @@ add(9, { shape: 'sparkle' }, { ...FX, size: 16, flow: 0.9, spacing: 0.9, scatter
 
 export const GROUP_COUNT = 10;
 export const brushesIn = (g: number) => BRUSHES.filter((b) => b.group === g);
+/** Each tool keeps the brush families that belong to it (all of them for the eraser and the stump). */
+export const TOOL_GROUPS: Record<string, number[]> = {
+  brush: [0, 4, 8], pen: [1], paint: [2, 3, 7], airbrush: [5, 9], sponge: [6],
+  smudge: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], eraser: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+};
 
 // ---------------------------------------------------------------- palette knives (Studio)
 const KN: Partial<Brush> = { opacity: 1, flow: 0.6, spacing: 0.05, pSize: 0.15, pOpacity: 0.2, minSize: 0.6, angleMode: 'dir', angle: 90, taperStart: 0, taperEnd: 0, wet: 0.18 };

@@ -5,7 +5,7 @@ import { RibbonWalker, ribbonTex, ribbonPreview } from './ribbon';
 import { Doc, Layer, History, pixelCmd } from './doc';
 import { RGB, rgbStr, clamp, lerp, makeCanvas, ctx2d, Rect, emptyRect, rectUnionPt, clipRect, rectUnion, rgbToHsv, hsvToRgb, rng } from './util';
 
-export type Tool = 'pen' | 'brush' | 'paint' | 'knife' | 'smudge' | 'eraser' | 'cutter';
+export type Tool = 'pen' | 'brush' | 'paint' | 'knife' | 'airbrush' | 'sponge' | 'smudge' | 'eraser' | 'cutter' | 'ruler';
 
 export interface InPt { x: number; y: number; p: number; tilt: number; az: number; t: number }
 type Pt = SPt;
@@ -376,7 +376,7 @@ export class StrokeEngine {
     this.total = emptyRect(); this.raw = []; this.cutPts = [];
     this.speed = 0; this.lastRaw = null; this.final = false;
     this.ribbon = tool === 'knife' && brush.ribbon !== undefined && !!ribbonTex(brush.ribbon, color);
-    const wet = (tool === 'brush' || tool === 'paint' || tool === 'knife') && brush.wet > 0 && !this.ribbon;
+    const wet = (tool === 'brush' || tool === 'paint' || tool === 'knife' || tool === 'sponge') && brush.wet > 0 && !this.ribbon;
     this.sampler = wet ? makeSampler(layer.canvas) : null;
     if (tool !== 'cutter') {
       // snapshot via GPU copy
@@ -402,7 +402,7 @@ export class StrokeEngine {
     } else if (tool === 'cutter') {
       const self = this;
       this.walker = { feed(p) { self.cutPts.push(p); }, finish() {} };
-    } else if (tool === 'pen') {
+    } else if (tool === 'pen' && brush.group === -1) {
       this.walker = new PenWalker(this.painter, { ...(st.pen ?? { preset: 0, angle: 12, tilt: 0 }), size: st.size, isPen: this.isPen, docPerScreen: 1 / this.viewScale });
     } else {
       this.walker = new DabWalker(this.painter, b, st.size, flow, this.isPen, Math.max(0.6, 0.5 / this.viewScale));
@@ -412,7 +412,7 @@ export class StrokeEngine {
 
   add(q: InPt) {
     if (!this.active) return;
-    if (!this.isPen && this.brush.speedThin > 0 && this.tool !== 'pen') {
+    if (!this.isPen && this.brush.speedThin > 0 && !(this.tool === 'pen' && this.brush.group === -1)) {
       if (this.lastRaw) {
         const dt = Math.max(1, q.t - this.lastRaw.t);
         const v = (Math.hypot(q.x - this.lastRaw.x, q.y - this.lastRaw.y) * this.viewScale) / dt;

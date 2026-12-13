@@ -1,7 +1,8 @@
 // Ruler shapes drawn by dragging on the paper. Free: the shape stretches to the drag. One still finger (Shift):
 // regular and in proportion. Two still fingers (Shift+Alt): regular and drawn out from the centre.
-export type ShapeKind = 'line' | 'circle' | 'triangle' | 'square' | 'star' | 'hexagon';
-export const SHAPES: ShapeKind[] = ['line', 'circle', 'triangle', 'square', 'star', 'hexagon'];
+export type ShapeKind = 'line' | 'zigzag' | 'wave' | 'circle' | 'triangle' | 'square' | 'star' | 'hexagon';
+export const SHAPES: ShapeKind[] = ['line', 'zigzag', 'wave', 'circle', 'triangle', 'square', 'star', 'hexagon'];
+export const isLine = (k: ShapeKind) => k === 'line' || k === 'zigzag' || k === 'wave';
 interface P { x: number; y: number }
 
 function raw(k: ShapeKind): P[] {
@@ -63,4 +64,27 @@ export function tracePath(g: CanvasRenderingContext2D, k: ShapeKind, box: { x: n
   if (k === 'circle') { g.ellipse(box.x + box.w / 2, box.y + box.h / 2, Math.max(0.1, box.w / 2), Math.max(0.1, box.h / 2), 0, 0, Math.PI * 2); return; }
   outline(k).forEach((p, i) => { const x = box.x + p.x * box.w, y = box.y + p.y * box.h; i ? g.lineTo(x, y) : g.moveTo(x, y); });
   g.closePath();
+}
+
+/** Points of a straight, zigzag or wavy line from p to q, for a stroke w wide. */
+export function linePoints(k: ShapeKind, p: P, q: P, w: number): P[] {
+  const dx = q.x - p.x, dy = q.y - p.y, L = Math.hypot(dx, dy);
+  if (k === 'line' || L < 1) return [p, q];
+  const ux = dx / L, uy = dy / L, nx = -uy, ny = ux;
+  const amp = Math.max(w * 2.5, L * 0.045), half = amp * 1.15;
+  const n = Math.max(2, Math.round(L / half));
+  const out: P[] = [];
+  if (k === 'zigzag') {
+    for (let i = 0; i <= n; i++) {
+      const t = (i / n) * L, o = i === 0 || i === n ? 0 : (i % 2 ? amp : -amp);
+      out.push({ x: p.x + ux * t + nx * o, y: p.y + uy * t + ny * o });
+    }
+  } else {
+    const m = n * 10;
+    for (let i = 0; i <= m; i++) {
+      const t = (i / m) * L, o = Math.sin((i / m) * n * Math.PI) * amp;
+      out.push({ x: p.x + ux * t + nx * o, y: p.y + uy * t + ny * o });
+    }
+  }
+  return out;
 }

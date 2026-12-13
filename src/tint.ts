@@ -3,7 +3,8 @@
 import { RGB, makeCanvas, ctx2d } from './util';
 
 export const TINT_REF: Record<string, number> = {
-  pen: 0.325, brush: 0.221, paint: 0.451, knife: 0.398, smudge: 0.388, eraser: 0.984, palette: 0.424,
+  pen: 0.325, brush: 0.221, paint: 0.451, knife: 0.398, smudge: 0.388, eraser: 0.984, palette: 0.406,
+  airbrush: 0.682, sponge: 0.431,
 };
 
 interface Src { base: ImageData; mask: Uint8ClampedArray; w: number; h: number }
@@ -60,7 +61,11 @@ export async function tintedUrl(name: string, col: RGB): Promise<string> {
 
 let token = 0;
 /** Recolour every <img data-tint="name"> under root; later calls win over slower earlier ones. */
-export function tintAll(root: ParentNode, col: RGB) {
+let timer = 0;
+export function tintAll(root: ParentNode, col: RGB, now = false) {
+  // a colour dragged across the wheel or the eyedropper changes many times a second: recolour once it rests
+  clearTimeout(timer);
+  if (!now) { timer = window.setTimeout(() => tintAll(root, col, true), 90); return; }
   const t = ++token;
   root.querySelectorAll<HTMLImageElement>('img[data-tint]').forEach(async (im) => {
     const url = await tintedUrl(im.dataset.tint!, col);

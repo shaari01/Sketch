@@ -8,6 +8,7 @@ import { VitePWA } from 'vite-plugin-pwa';
 export default defineConfig(({ mode }) => {
   const studio = mode === 'studio';
   const bg = '#2a2a2c';
+  const title = studio ? 'Studio' : 'Sketch';
   return {
     base: './',
     publicDir: studio ? 'public-studio' : 'public',
@@ -18,15 +19,17 @@ export default defineConfig(({ mode }) => {
       emptyOutDir: !studio,
     },
     plugins: [
+      // the name under the icon on the home screen and in the app switcher
+      { name: 'app-title', transformIndexHtml: (html: string) => html.replace(/&#8206;/g, title) },
       VitePWA({
         registerType: 'autoUpdate',
         injectRegister: 'auto',
         includeAssets: ['favicon.ico', 'icons/*.png', ...(studio ? ['ui/*.webp'] : [])],
         manifest: {
           id: studio ? './studio' : './',
-          name: '‎',
-          short_name: '‎',
-          description: '‎',
+          name: title,
+          short_name: title,
+          description: title,
           lang: 'ar',
           dir: 'ltr',
           start_url: './',

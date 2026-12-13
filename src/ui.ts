@@ -1,14 +1,14 @@
 // Text-free interface: tool column, colour drop, size/opacity pads and glass panels.
 import type { App } from './app';
 import { Layer, Cmd } from './doc';
-import { BRUSHES, GROUP_COUNT, brushesIn, KNIVES, PEN_PRESETS, PEN_BRUSH } from './brushes';
+import { BRUSHES, GROUP_COUNT, brushesIn, KNIVES, PEN_PRESETS, PEN_BRUSH, TOOL_GROUPS } from './brushes';
 import { previewStroke, Tool, Painter, PenWalker } from './stroke';
 import { STUDIO } from './config';
 import { createMedia, renderMedia } from './media';
 import * as I from './icons';
-import { tintAll } from './tint';
+import { tintAll, tintedUrl } from './tint';
 import { preloadRibbons, ribbonReady } from './ribbon';
-import { SHAPES } from './shapes';
+import { SHAPES, ShapeKind, isLine } from './shapes';
 import { modifiers } from './mods';
 import { RGB, HSV, hsvToRgb, rgbToHsv, rgbStr, hex, parseHex, shade, clamp, makeCanvas, ctx2d, roundRgb } from './util';
 import { makePng, makeJpg, makePsd, makePdf, deliver } from './exporter';
@@ -77,6 +77,7 @@ export class UI {
 
   // ---------------------------------------------------------------- tools
   private buildTools() {
+    if (STUDIO) { this.buildDock(); this.buildInstall(); return; }
     // Sketch: a column at the right edge. Studio: a compact row along the top, starting from the right.
     const col = el('div', STUDIO ? 'tools row' : 'tools');
     this.layersBtn = btn(I.iconLayers());
@@ -107,6 +108,67 @@ export class UI {
     this.hideable(col, STUDIO ? 'up' : 'right', '', () => this.closeRuler());
     if (STUDIO) this.hideable(this.drop, 'right', 'pal');
     this.buildInstall();
+  }
+
+  // ---------------------------------------------------------------- Studio dock: easel, palette, tools cup
+  private dock = el('div');
+  private cup!: HTMLButtonElement;
+  private cupBadge = el('span', 'badge');
+  private toolGrid = el('div', 'panel');
+  private shapeGrid = el('div', 'shapegrid');
+  private static readonly STUDIO_TOOLS: Tool[] = ['pen', 'brush', 'paint', 'knife', 'airbrush', 'sponge', 'smudge', 'eraser', 'cutter', 'ruler'];
+  private static toolPic(t: Tool) { return t === 'cutter' || t === 'ruler' ? I.pic(t) : I.tpic(t); }
+  private buildDock() {
+    const d = this.dock; d.id = 'dock';
+    // read from the right: the easel (layers), the palette (colours), the tools cup
+    this.layersBtn = btn(I.pic('easel'));
+    onTap(this.layersBtn, () => this.togglePanel(this.layers, () => this.refreshLayers()));
+    this.drop = btn(I.tpic('palette')); this.drop.id = 'drop'; this.drop.classList.add('palette');
+    onTap(this.drop, () => this.togglePanel(this.colors, () => this.drawWheel()));
+    this.cup = btn(I.pic('cup')); this.cup.id = 'cup';
+    this.cup.append(this.cupBadge);
+    // one tap: the tools; two quick taps: put every tool down (the finger then moves the view and the layers)
+    let last = 0;
+    onTap(this.cup, () => {
+      const now = performance.now();
+      if (now - last < 380) { last = 0; this.app.putDown(); return; }
+      last = now;
+      const open = this.toolGrid.classList.contains('open') || this.brushesOpen();
+      this.app.commitFloat();
+      this.closePanels();
+      if (!open) this.toolGrid.classList.add('open');
+      this.cup.classList.toggle('on', !open);
+    });
+    d.append(this.cup, this.drop, this.layersBtn);
+    d.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.root.append(d);
+    this.hideable(d, 'down', 'dock');
+
+    const g = this.toolGrid; g.id = 'toolgrid';
+    for (const t of UI.STUDIO_TOOLS) {
+      const b = btn(UI.toolPic(t));
+      onTap(b, () => this.chooseTool(t));
+      this.toolBtns[t] = b; g.append(b);
+    }
+    g.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.root.append(g);
+
+    // lines on top (straight, zigzag, wave), the solid shapes under them
+    const lines = el('div', 'shaperow'), solids = el('div', 'shaperow');
+    for (const k of SHAPES) {
+      const b = btn(I.pic('sh-' + k));
+      onTap(b, () => { this.app.armShape(k as ShapeKind); this.closePanels(); });
+      this.shapeBtns.set(k, b); (isLine(k as ShapeKind) ? lines : solids).append(b);
+    }
+    this.shapeGrid.append(lines, solids);
+  }
+  /** A tool from the cup: it is taken at once, and its own list follows (the cutter needs none). */
+  private chooseTool(t: Tool) {
+    this.app.setTool(t);
+    this.toolGrid.classList.remove('open');
+    if (t === 'cutter') { this.closePanels(); return; }
+    this.brushes.classList.add('open');
+    this.fillOptions();
   }
 
   private rulerBtn: HTMLButtonElement | null = null;
@@ -197,6 +259,17 @@ export class UI {
     this.rulerBtn?.classList.toggle('on', !!app.shape);
     for (const [k, b] of this.shapeBtns) b.classList.toggle('on', k === app.shape);
     if (!app.shape && this.rulerMenu.classList.contains('open')) this.rulerMenu.classList.remove('open');
+    if (STUDIO) {
+      // the cup carries a small picture of the tool in hand
+      const key = app.idle ? '' : app.tool;
+      if (this.cupBadge.dataset.t !== key) {
+        this.cupBadge.dataset.t = key;
+        this.cupBadge.innerHTML = key ? UI.toolPic(key as Tool) : '';
+        const im = this.cupBadge.querySelector<HTMLImageElement>('img[data-tint]');
+        if (im) tintedUrl(key, app.color).then((u) => { if (this.cupBadge.dataset.t === key) im.src = u; });
+      }
+      for (const t of UI.STUDIO_TOOLS) this.toolBtns[t].classList.toggle('on', !app.idle && t === app.tool);
+    }
     this.refreshPads();
     if (this.brushes.classList.contains('open')) this.fillOptions();
   }
@@ -208,10 +281,13 @@ export class UI {
     this.closePanels();
     if (open) { p.classList.add('open'); onOpen?.(); }
     this.layersBtn.classList.toggle('on', this.layers.classList.contains('open'));
+    if (STUDIO) this.drop.classList.toggle('on', this.colors.classList.contains('open'));
   }
   toggleBrushes() { this.togglePanel(this.brushes, () => this.fillOptions()); }
   closePanels(soft = false) {
-    for (const p of soft ? [this.brushes, this.colors, this.exp, this.addMenu] : [this.brushes, this.colors, this.layers, this.exp, this.addMenu]) p.classList.remove('open');
+    for (const p of soft ? [this.brushes, this.colors, this.exp, this.addMenu, this.toolGrid] : [this.brushes, this.colors, this.layers, this.exp, this.addMenu, this.toolGrid]) p.classList.remove('open');
+    this.cup?.classList.remove('on');
+    this.drop?.classList.toggle('on', false);
     this.scrim.classList.remove('open');
     this.layersBtn?.classList.toggle('on', this.layers.classList.contains('open'));
     if (!soft) this.menuFor = null;
@@ -334,6 +410,7 @@ export class UI {
   private bbody = el('div', 'bbody');
   private klist = el('div', 'blist klist');
   private penBox = el('div', 'penopts');
+  private stabEl!: HTMLElement;
   private buildBrushes() {
     const b = this.brushes; b.id = 'brushes';
     // rough ↔ smooth, for the tool in hand; the middle is the hand as it is
@@ -360,22 +437,35 @@ export class UI {
       this.groupBtns.push(gb); groups.append(gb);
     }
     body.append(groups, this.blist);
-    b.append(stab, body, this.klist, this.penBox);
+    this.stabEl = stab;
+    b.append(stab, this.penBox, body, this.klist, this.shapeGrid);
     b.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.root.append(b);
   }
-  /** Fill the options panel for the tool in hand. */
+  /** Fill the options panel for the tool in hand: each tool shows only its own kind of marks. */
   private fillOptions() {
     const t = this.app.tool;
     this.knob.style.left = this.app.set.smooth * 100 + '%';
     this.brushes.dataset.tool = t;
-    this.bbody.style.display = t === 'brush' || t === 'paint' || t === 'smudge' || t === 'eraser' ? '' : 'none';
+    const groups = STUDIO ? TOOL_GROUPS[t] : (t === 'brush' || t === 'smudge' || t === 'eraser' ? [...Array(GROUP_COUNT).keys()] : undefined);
+    const lists = !!groups && (STUDIO || t !== 'pen');
+    this.bbody.style.display = lists ? '' : 'none';
     this.klist.style.display = t === 'knife' ? '' : 'none';
     this.penBox.style.display = t === 'pen' ? '' : 'none';
-    if (this.bbody.style.display === '') this.showGroup(BRUSHES[this.app.set.brush].group);
+    this.shapeGrid.style.display = t === 'ruler' ? '' : 'none';
+    this.stabEl.style.display = t === 'ruler' ? 'none' : '';
+    if (lists && groups) {
+      this.groupBtns.forEach((b, i) => (b.style.display = groups.includes(i) ? '' : 'none'));
+      (this.groupBtns[0].parentElement as HTMLElement).style.display = groups.length > 1 ? '' : 'none';
+      const cur = BRUSHES[this.app.set.brush]?.group ?? -1;
+      this.showGroup(groups.includes(cur) ? cur : groups.includes(this.group) ? this.group : groups[0]);
+    }
     if (t === 'knife') this.showKnives();
     if (t === 'pen') this.showPen();
+    if (t === 'ruler') for (const [k, b] of this.shapeBtns) b.classList.toggle('on', k === this.app.shape);
   }
+  /** Studio: once a mark is chosen the list steps aside and the paper is free. */
+  private picked() { if (STUDIO) this.closePanels(true); }
   private kprev = new Map<number, HTMLCanvasElement>();
   private kprevColor = '';
   private kToken = 0;
@@ -393,6 +483,7 @@ export class UI {
         onTap(c, () => {
           this.app.set.brush = i; this.app.set.size = kb.size; this.app.savePrefs(); this.refreshPads();
           for (const [j, x] of this.kprev) x.classList.toggle('sel', j === i);
+          this.picked();
         });
       }
       c.classList.toggle('sel', i === this.app.set.brush);
@@ -422,8 +513,12 @@ export class UI {
     box.replaceChildren();
     const presets = el('div', 'presets');
     PEN_PRESETS.forEach((pp, i) => {
-      const b = btn(I.iconNib(i), app.pen.preset === i ? 'on' : '');
-      onTap(b, () => { app.pen = { ...pp }; app.savePrefs(); this.showPen(); });
+      const b = btn(I.iconNib(i), app.pen.preset === i && !(STUDIO && app.set.brush >= 0) ? 'on' : '');
+      onTap(b, () => {
+        app.pen = { ...pp };
+        if (STUDIO) { app.set.brush = -1; for (const c of this.previews.values()) c.classList.remove('sel'); }
+        app.savePrefs(); this.showPen(); this.picked();
+      });
       presets.append(b);
     });
     box.append(presets);
@@ -530,10 +625,12 @@ export class UI {
     s.brush = id;
     const m = s.mem?.[id];
     if (m) { s.size = m[0]; s.opacity = m[1]; }
-    else if (this.app.tool === 'brush' || this.app.tool === 'paint') { s.size = BRUSHES[id].size; s.opacity = this.app.tool === 'paint' ? 1 : BRUSHES[id].opacity; }
+    else if (this.app.tool !== 'smudge' && this.app.tool !== 'eraser') { s.size = BRUSHES[id].size; s.opacity = this.app.tool === 'paint' ? 1 : BRUSHES[id].opacity; }
     this.app.savePrefs();
     this.refreshPads();
     for (const [bid, c] of this.previews) c.classList.toggle('sel', bid === id);
+    if (this.app.tool === 'pen') this.penBox.querySelectorAll('.presets .ib').forEach((b) => b.classList.remove('on'));
+    this.picked();
   }
 
   // ---------------------------------------------------------------- colours
@@ -723,7 +820,12 @@ export class UI {
       const row = el('div', 'lrow' + (i === doc.active || this.app.floatHas(l) ? ' sel' : '') + (l.visible ? '' : ' hidden'));
       row.append(this.thumbFor(l));
       const badges = el('div', 'badges');
-      if (!l.visible) badges.insertAdjacentHTML('beforeend', I.iconEye(false));
+      if (!l.visible) {
+        // the closed eye opens with a tap
+        const eye = el('span', 'tapeye', I.iconEye(false));
+        onTap(eye, () => { l.visible = true; this.app.doc.emit('layers'); this.refreshLayers(); });
+        badges.append(eye);
+      }
       if (l.locked) badges.insertAdjacentHTML('beforeend', I.iconLock(true));
       row.append(badges);
       this.rowEvents(row, l);
@@ -772,8 +874,14 @@ export class UI {
         if (STUDIO) {
           // the chosen layer shows its frame; with a Shift finger on the glass it joins the selection
           if ((shift || modifiers([e.pointerId]).shift) && app.float) { this.menuFor = null; app.startFloat(i, true); return; }
-          if (doc.active === i && app.floatHas(l)) this.menuFor = this.menuFor === l ? null : l;
-          else { this.menuFor = null; if (l.visible) app.startFloat(i); else { app.commitFloat(); doc.active = i; } }
+          // a second tap on the chosen layer opens its menu (eye, lock, copy, bin) — hidden layers too
+          const was = doc.active === i;
+          if (was && (app.floatHas(l) || !l.visible || l.locked)) this.menuFor = this.menuFor === l ? null : l;
+          else if (l.visible && !l.locked) {
+            this.menuFor = null; app.startFloat(i);
+            // an empty layer has nothing to frame: a second tap opens its menu all the same
+            if (!app.floatHas(l)) { doc.active = i; if (was) this.menuFor = l; }
+          } else { app.commitFloat(); doc.active = i; this.menuFor = l; }
           this.refreshLayers();
           return;
         }
