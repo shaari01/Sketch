@@ -6,18 +6,27 @@ import { cutLayer } from './cutter';
 import { renderMedia, playing, hitMedia, mediaCorners } from './media';
 import { StrokeEngine, Tool, InPt } from './stroke';
 import { View, composite, FloatLayer } from './view';
-import { RGB, clamp, makeCanvas, ctx2d, Rect, isTouchDevice, hex, parseHex } from './util';
+import { RGB, clamp, makeCanvas, ctx2d, Rect, isTouchDevice, hex, parseHex, rgbStr } from './util';
+import { P, boxCorners, isAffine, affineOf, drawQuad, inQuad } from './warp';
+import { modifiers, wasModifier, markModifier, heldIds } from './mods';
+import { ShapeKind, shapeBox, lineEnds, tracePath } from './shapes';
 import { saveDoc, prefs } from './storage';
 import type { UI } from './ui';
 
 export interface ToolSet { brush: number; size: number; opacity: number; smooth: number }
 
 interface Primary {
-  id: number; type: string; mode: 'pending' | 'draw' | 'pick' | 'xform' | 'resize' | 'pan' | 'inert' | 'scrub';
+  id: number; type: string; mode: 'pending' | 'draw' | 'pick' | 'xform' | 'resize' | 'pan' | 'inert' | 'scrub' | 'shape';
   sx: number; sy: number; t0: number; moved: boolean; buf: InPt[]; timer: number;
   lx: number; ly: number;
 }
-interface Float { layer: Layer; box: Rect; tx: number; ty: number; sx: number; sy: number; rot: number; before: ImageData | null }
+/** Layers lifted for moving, scaling, turning and distorting: their content box mapped onto the quad q. */
+interface Float { layers: Layer[]; box: Rect; q: P[]; distort: boolean }
+const sub = (a: P, b: P): P => ({ x: a.x - b.x, y: a.y - b.y });
+const addv = (a: P, v: P, k = 1): P => ({ x: a.x + v.x * k, y: a.y + v.y * k });
+const dot = (a: P, b: P) => a.x * b.x + a.y * b.y;
+const unit = (a: P): P => { const l = Math.hypot(a.x, a.y) || 1; return { x: a.x / l, y: a.y / l }; };
+const midp = (a: P, b: P): P => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 
 const TAP_MOVE = 6, TAP_MS = 200, HOLD_MS = 450;
 
@@ -30,6 +39,11 @@ export class App {
   g: CanvasRenderingContext2D;
   dpr = 1; vw = 0; vh = 0;
   tool: Tool = 'brush';
+  /** Studio: no tool in hand; a finger moves the view and arranges layers. */
+  idle = false;
+  /** Studio: a ruler shape waiting to be dragged out on the paper. */
+  shape: ShapeKind | null = null;
+  private shapeDrag: { a: P; b: P; shift: boolean; alt: boolean } | null = null;
   tools: Record<Tool, ToolSet>;
   color: RGB;
   recent: string[];
@@ -49,7 +63,7 @@ export class App {
   private penDownAt = 0;
   private space = false;
   private dirtySave = false;
-  private xformGrab: { kind: string; sx: number; sy: number; f0: Float; c: { x: number; y: number } } | null = null;
+  private xformGrab: { kind: string; sx: number; sy: number; q0: P[] } | null = null;
 
   constructor(doc: Doc) {
     this.doc = doc;
@@ -60,7 +74,7 @@ export class App {
     const defaults: Record<Tool, ToolSet> = {
       pen: { brush: 0, size: 14, opacity: 1, smooth: 0.66 },
       brush: { brush: def(1, 6), size: 10, opacity: 1, smooth: 0.62 },
-      paint: { brush: def(2, 0), size: 44, opacity: 0.85, smooth: 0.6 },
+      paint: { brush: def(2, 0), size: 44, opacity: 1, smooth: 0.6 },
       knife: { brush: 0, size: 36, opacity: 1, smooth: 0.58 },
       smudge: { brush: def(5, 0), size: 50, opacity: 0.75, smooth: 0.55 },
       eraser: { brush: def(5, 2), size: 40, opacity: 1, smooth: 0.5 },
@@ -73,6 +87,8 @@ export class App {
     if (legacy !== null && saved.brush && saved.brush.smooth === undefined) this.tools.brush.smooth = 0.5 + legacy * 0.3;
     for (const t of ['brush', 'paint', 'eraser', 'smudge'] as Tool[]) if (!BRUSHES[this.tools[t].brush]) this.tools[t].brush = 0;
     if (!KNIVES[this.tools.knife.brush]) this.tools.knife.brush = 0;
+    // paint is laid opaque now: earlier versions kept it slightly see-through
+    if (!prefs.load('opaquePaint', false)) { this.tools.paint.opacity = 1; delete (this.tools.paint as any).mem; prefs.save('opaquePaint', true); }
     this.pen = { ...PEN_PRESETS[0], ...prefs.load('pen', {}) };
     this.color = parseHex(prefs.load('color', '#000000'));
     this.recent = prefs.load('recent', ['#000000']);
@@ -124,19 +140,17 @@ export class App {
     requestAnimationFrame(this.loop);
   };
   private floatLayer(): FloatLayer | null {
-    return this.float ? { layer: this.float.layer, m: this.floatMatrix(this.float) } : null;
-  }
-  floatMatrix(f: Float) {
-    const cx = f.box.x + f.box.w / 2, cy = f.box.y + f.box.h / 2;
-    return new DOMMatrix().translateSelf(cx + f.tx, cy + f.ty).rotateSelf((f.rot * 180) / Math.PI).scaleSelf(f.sx, f.sy).translateSelf(-cx, -cy);
+    const f = this.float;
+    return f ? { layers: f.layers, box: f.box, q: f.q, m: isAffine(f.q) ? affineOf(f.box, f.q) : null } : null;
   }
 
-  private handleDot(g: CanvasRenderingContext2D, x: number, y: number, r = 7, round = true) {
+  private handleDot(g: CanvasRenderingContext2D, x: number, y: number, r = 7, round = true, warm = false) {
     const d = this.dpr;
     g.save();
     g.shadowColor = 'rgba(0,0,0,.5)'; g.shadowBlur = 5 * d; g.shadowOffsetY = 1.5 * d;
     const gr = g.createRadialGradient((x - r * 0.35) * d, (y - r * 0.4) * d, 0, x * d, y * d, r * d);
-    gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.55, '#e3e6ec'); gr.addColorStop(1, '#8e96a3');
+    if (warm) { gr.addColorStop(0, '#fff4dc'); gr.addColorStop(0.55, '#ffc35a'); gr.addColorStop(1, '#c77a12'); }
+    else { gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.55, '#e3e6ec'); gr.addColorStop(1, '#8e96a3'); }
     g.fillStyle = gr;
     g.beginPath();
     if (round) g.arc(x * d, y * d, r * d, 0, Math.PI * 2);
@@ -151,14 +165,8 @@ export class App {
     g.lineWidth = 1.4 * d; g.strokeStyle = '#fff'; g.setLineDash([6 * d, 4 * d]); g.stroke(); g.setLineDash([]);
   }
   xformHandles() {
-    const f = this.float!; const m = this.floatMatrix(f); const b = f.box;
-    const P = (x: number, y: number) => { const p = m.transformPoint(new DOMPoint(x, y)); return this.view.toScreen(p.x, p.y); };
-    const c = [P(b.x, b.y), P(b.x + b.w, b.y), P(b.x + b.w, b.y + b.h), P(b.x, b.y + b.h)];
-    const mid = (a: { x: number; y: number }, q: { x: number; y: number }) => ({ x: (a.x + q.x) / 2, y: (a.y + q.y) / 2 });
-    const top = mid(c[0], c[1]), ctr = mid(c[0], c[2]);
-    const nx = top.x - ctr.x, ny = top.y - ctr.y, nl = Math.hypot(nx, ny) || 1;
-    const rot = { x: top.x + (nx / nl) * 34, y: top.y + (ny / nl) * 34 };
-    return { corners: c, edges: [top, mid(c[1], c[2]), mid(c[2], c[3]), mid(c[3], c[0])], rot, top, ctr };
+    const c = this.float!.q.map((p) => this.view.toScreen(p.x, p.y));
+    return { corners: c, edges: [0, 1, 2, 3].map((i) => midp(c[i], c[(i + 1) % 4])) };
   }
   resizeHandles() {
     const r = this.resizeDrag ?? { x0: 0, y0: 0, x1: this.doc.w, y1: this.doc.h };
@@ -173,17 +181,20 @@ export class App {
     const g = this.g;
     g.setTransform(1, 0, 0, 1, 0, 0);
     if (this.float) {
-      const h = this.xformHandles();
+      const h = this.xformHandles(), dist = this.float.distort;
       this.poly(g, h.corners);
-      const d = this.dpr;
-      g.beginPath(); g.moveTo(h.top.x * d, h.top.y * d); g.lineTo(h.rot.x * d, h.rot.y * d);
-      g.strokeStyle = 'rgba(255,255,255,.85)'; g.lineWidth = 1.4 * d; g.stroke();
-      h.corners.forEach((p) => this.handleDot(g, p.x, p.y, 8));
-      h.edges.forEach((p) => this.handleDot(g, p.x, p.y, 5.5, false));
-      this.handleDot(g, h.rot.x, h.rot.y, 9);
-      // rotation glyph
-      g.save(); g.strokeStyle = '#4a5260'; g.lineWidth = 1.6 * d;
-      g.beginPath(); g.arc(h.rot.x * d, h.rot.y * d, 4.2 * d, -2.5, 1.6); g.stroke(); g.restore();
+      // round corners scale and turn; in distort mode every handle becomes a square that pulls its point
+      h.corners.forEach((p) => this.handleDot(g, p.x, p.y, dist ? 7.5 : 8.5, !dist, dist));
+      h.edges.forEach((p) => this.handleDot(g, p.x, p.y, 5.5, false, dist));
+    }
+    if (this.shapeDrag && this.shape) {
+      const d = this.dpr, S = this.shapeDrag;
+      g.save();
+      g.setTransform(new DOMMatrix([d, 0, 0, d, 0, 0]).multiplySelf(this.view.matrix()));
+      g.fillStyle = g.strokeStyle = rgbStr(this.color);
+      this.traceShape(g, S);
+      if (this.shape === 'line') { g.lineCap = 'round'; g.lineWidth = this.lineWidth(); g.stroke(); } else g.fill();
+      g.restore();
     }
     if (this.engine.active && this.tool === 'cutter' && this.engine.cutPts.length > 1) {
       const d = this.dpr;
@@ -272,11 +283,24 @@ export class App {
     this.requestRender();
   }
 
+  /**
+   * Studio: first tap takes the tool, the second opens its settings, the third puts it down
+   * (no tool in hand: the finger moves the view and arranges layers).
+   */
   setTool(t: Tool) {
     this.commitFloat(); this.endResize();
-    if (this.tool === t) { this.ui.toggleBrushes(); return; }
-    this.tool = t;
+    if (this.tool === t && !this.idle && !this.shape) {
+      if (STUDIO && this.ui.brushesOpen()) { this.ui.closePanels(); this.idle = true; this.ui.refreshTools(); return; }
+      this.ui.toggleBrushes(); return;
+    }
+    this.tool = t; this.idle = false; this.shape = null;
     this.ui.closePanels();
+    this.ui.refreshTools();
+  }
+  /** Arm a ruler shape (null to put the ruler away). */
+  armShape(k: ShapeKind | null) {
+    this.commitFloat(); this.endResize();
+    this.shape = k;
     this.ui.refreshTools();
   }
 
@@ -315,42 +339,95 @@ export class App {
     const X0 = Math.max(0, (x0 - 1) * k), Y0 = Math.max(0, (y0 - 1) * k);
     return { x: X0, y: Y0, w: Math.min(this.doc.w, (x1 + 2) * k) - X0, h: Math.min(this.doc.h, (y1 + 2) * k) - Y0 };
   }
-  startFloat(i: number) {
-    this.commitFloat();
+  /** Lift layer i for transforming; with add (a Shift finger) it joins the layers already lifted. */
+  startFloat(i: number, add = false) {
     const l = this.doc.layers[i];
+    if (!l) return;
+    const prev = this.float?.layers ?? [];
+    if (add && this.float && prev.includes(l)) return;
+    this.commitFloat();
     this.doc.active = i;
+    if (l.locked) { this.ui.refreshLayers(); this.flashIcon('lock'); return; }
+    let layers = [l];
+    if (add) layers = [...prev.filter((x) => this.doc.indexOf(x) >= 0 && !x.locked), l];
+    let box: Rect | null = null;
+    for (const x of layers) {
+      const b = this.contentBox(x);
+      if (!b) continue;
+      if (!box) box = { ...b };
+      else { const x1 = Math.max(box.x + box.w, b.x + b.w), y1 = Math.max(box.y + box.h, b.y + b.h); box.x = Math.min(box.x, b.x); box.y = Math.min(box.y, b.y); box.w = x1 - box.x; box.h = y1 - box.y; }
+    }
+    if (box) this.float = { layers, box, q: boxCorners(box), distort: false };
     this.ui.refreshLayers();
-    if (l.locked) { this.flashIcon('lock'); return; }
-    const box = this.contentBox(l);
-    if (!box) return;
-    this.float = { layer: l, box, tx: 0, ty: 0, sx: 1, sy: 1, rot: 0, before: null };
     this.requestRender();
   }
+  floatHas(l: Layer) { return !!this.float?.layers.includes(l); }
   commitFloat() {
     const f = this.float;
     if (!f) return;
     this.float = null;
     this.requestRender();
-    if (f.tx === 0 && f.ty === 0 && f.sx === 1 && f.sy === 1 && f.rot === 0) return;
-    const l = f.layer, m = this.floatMatrix(f);
-    if (l.media) {
-      const med = l.media, m0 = med.m, m1 = m.multiply(m0);
-      const set = (x: DOMMatrix) => { med.m = x; renderMedia(l); this.doc.emit('pixels'); };
-      set(m1);
-      this.history.push({ bytes: 0, undo: () => set(m0), redo: () => set(m1) });
-      return;
-    }
-    const before = snap(l);
-    const tmp = makeCanvas(this.doc.w, this.doc.h), tg = ctx2d(tmp);
-    tg.drawImage(l.canvas, 0, 0);
-    l.ctx.clearRect(0, 0, this.doc.w, this.doc.h);
-    l.ctx.save(); l.ctx.imageSmoothingQuality = 'high'; l.ctx.setTransform(m); l.ctx.drawImage(tmp, 0, 0); l.ctx.restore();
-    tmp.width = tmp.height = 1;
-    const after = snap(l);
-    l.touch();
+    const q0 = boxCorners(f.box);
+    if (f.q.every((p, i) => Math.hypot(p.x - q0[i].x, p.y - q0[i].y) < 0.01)) return;
+    const m = isAffine(f.q) ? affineOf(f.box, f.q) : null;
+    const undo: (() => void)[] = [], redo: (() => void)[] = [];
+    let bytes = 0;
     const doc = this.doc;
-    this.history.push({ bytes: before.data.length * 2, undo() { replaceLayerPixels(l, before); doc.emit('pixels'); }, redo() { replaceLayerPixels(l, after); doc.emit('pixels'); } });
+    for (const l of f.layers) {
+      if (l.media) {
+        if (!m) continue;
+        const med = l.media, m0 = med.m, m1 = m.multiply(m0);
+        const set = (x: DOMMatrix) => { med.m = x; renderMedia(l); doc.emit('pixels'); };
+        set(m1);
+        undo.push(() => set(m0)); redo.push(() => set(m1));
+        continue;
+      }
+      const before = snap(l);
+      const tmp = makeCanvas(doc.w, doc.h), tg = ctx2d(tmp);
+      tg.drawImage(l.canvas, 0, 0);
+      l.ctx.clearRect(0, 0, doc.w, doc.h);
+      l.ctx.save(); l.ctx.imageSmoothingQuality = 'high';
+      if (m) { l.ctx.setTransform(m); l.ctx.drawImage(tmp, 0, 0); } else drawQuad(l.ctx, tmp, f.box, f.q, 32);
+      l.ctx.restore();
+      tmp.width = tmp.height = 1;
+      const after = snap(l);
+      l.touch();
+      bytes += before.data.length * 2;
+      undo.push(() => replaceLayerPixels(l, before)); redo.push(() => replaceLayerPixels(l, after));
+    }
+    if (!undo.length) return;
+    doc.emit('pixels');
+    this.history.push({ bytes, undo() { undo.forEach((u) => u()); doc.emit('pixels'); }, redo() { redo.forEach((r) => r()); doc.emit('pixels'); } });
     this.ui.refreshLayers();
+  }
+
+  // ---------------------------------------------------------------- ruler shapes
+  private lineWidth() { return Math.max(2, this.tools.pen.size); }
+  private traceShape(g: CanvasRenderingContext2D, S: { a: P; b: P; shift: boolean; alt: boolean }) {
+    if (this.shape === 'line') {
+      const [p, q] = lineEnds(S.a, S.b, S.shift, S.alt);
+      g.beginPath(); g.moveTo(p.x, p.y); g.lineTo(q.x + 0.01, q.y);
+    } else tracePath(g, this.shape!, shapeBox(this.shape!, S.a, S.b, S.shift, S.alt));
+  }
+  private placeShape() {
+    const S = this.shapeDrag; this.shapeDrag = null;
+    if (!S || !this.shape || Math.hypot(S.b.x - S.a.x, S.b.y - S.a.y) * this.view.s < 4) { this.requestRender(); return; }
+    const doc = this.doc;
+    const l = doc.newLayer(doc.active + 1);
+    if (!l) { this.ui.flashPlus(); return; }
+    const g = l.ctx;
+    g.save(); g.fillStyle = g.strokeStyle = rgbStr(this.color);
+    this.traceShape(g, S);
+    if (this.shape === 'line') { g.lineCap = 'round'; g.lineWidth = this.lineWidth(); g.stroke(); } else g.fill();
+    g.restore(); l.touch();
+    const i = doc.indexOf(l);
+    this.history.push({
+      bytes: doc.w * doc.h * 4,
+      undo: () => { doc.layers.splice(doc.indexOf(l), 1); doc.active = Math.min(i - 1, doc.layers.length - 1); doc.emit('layers'); },
+      redo: () => { doc.layers.splice(i, 0, l); doc.active = i; doc.emit('layers'); },
+    });
+    doc.emit('layers');
+    this.startFloat(i);
   }
 
   // ---------------------------------------------------------------- canvas resize from the background layer
@@ -528,8 +605,21 @@ export class App {
 
     if (e.pointerType === 'touch') {
       this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY });
-      if (this.touches.size >= 2) { this.startGesture(e.timeStamp); return; }
-      if (this.gestureLock) return;
+      if (this.touches.size >= 2) {
+        const pr = this.primary;
+        // a finger landing while another works a handle or a shape is a modifier, not a gesture
+        if (pr && (pr.mode === 'xform' || pr.mode === 'shape')) { markModifier(e.pointerId); return; }
+        // a finger already resting still, and a new one on a handle or drawing a shape: the resting one is the modifier
+        const wants = STUDIO && (this.shape || (this.float && this.hitXform(e.clientX, e.clientY)));
+        const G = this.gesture;
+        if (wants && pr && pr.type === 'touch' && pr.mode === 'pending' && !pr.moved && e.timeStamp - pr.t0 > 220 && !G) {
+          clearTimeout(pr.timer); markModifier(pr.id); this.primary = null;
+        } else if (wants && G && !G.moved && !G.lifted && e.timeStamp - G.t0 > 220) {
+          // two fingers resting (Shift+Alt) and a third on a handle or drawing a shape
+          for (const id of this.touches.keys()) if (id !== e.pointerId) markModifier(id);
+          this.gesture = null;
+        } else { this.startGesture(e.timeStamp); return; }
+      } else if (this.gestureLock) return;
     } else if (e.pointerType === 'pen') {
       // a pen landing on the canvas wins over any resting palm
       this.touches.clear(); this.gesture = null; this.gestureLock = false;
@@ -554,8 +644,7 @@ export class App {
       const hit = this.hitXform(e.clientX, e.clientY);
       if (hit) {
         pr.mode = 'xform';
-        const h = this.xformHandles();
-        this.xformGrab = { kind: hit, sx: e.clientX, sy: e.clientY, f0: { ...this.float }, c: h.ctr };
+        this.xformGrab = { kind: hit, sx: e.clientX, sy: e.clientY, q0: this.float.q.map((p) => ({ ...p })) };
         return;
       }
     }
@@ -573,6 +662,8 @@ export class App {
         // a long press on a video or sound selects it for moving and scaling
         const d = this.view.toDoc(pr.lx, pr.ly), ml = this.mediaLayerAt(d.x, d.y);
         if (ml) { pr.mode = 'inert'; this.waveFor = null; this.startFloat(this.doc.indexOf(ml)); return; }
+        // no eyedropper while arranging, or while the finger may be a modifier for the layer list
+        if (this.idle || this.shape || this.ui.layersOpen() || heldIds([pr.id]).length) { pr.mode = 'inert'; return; }
         pr.mode = 'pick';
         this.pickAt(pr.lx, pr.ly, true);
       }
@@ -602,6 +693,16 @@ export class App {
         pr.buf.push(...this.coalesced(e));
         if (pr.moved) {
           clearTimeout(pr.timer);
+          if (wasModifier(pr.id)) { pr.mode = 'inert'; return; }
+          if (STUDIO && this.shape) {
+            this.commitFloat(); this.endResize();
+            pr.mode = 'shape';
+            const a = this.view.toDoc(pr.sx, pr.sy);
+            this.shapeDrag = { a, b: this.view.toDoc(e.clientX, e.clientY), shift: false, alt: false };
+            this.dragShape(e.clientX, e.clientY);
+            return;
+          }
+          if (STUDIO && this.idle) { pr.mode = 'pan'; this.view.x += e.clientX - pr.sx; this.view.y += e.clientY - pr.sy; this.requestRender(); return; }
           if (!this.canDraw(pr)) { pr.mode = 'inert'; return; }
           this.commitFloat(); this.endResize();
           this.beginStroke(pr);
@@ -614,6 +715,7 @@ export class App {
       case 'scrub': this.scrubTo(e.clientX); break;
       case 'pan': this.view.x += dx; this.view.y += dy; this.requestRender(); break;
       case 'xform': this.dragXform(e.clientX, e.clientY); break;
+      case 'shape': this.dragShape(e.clientX, e.clientY); break;
       case 'resize': this.dragResize(e.clientX, e.clientY); break;
     }
   }
@@ -634,9 +736,11 @@ export class App {
     this.primary = null;
     if (cancelled) { if (pr.mode === 'draw') { this.engine.cancel(); this.requestRender(); } this.ui.loupe(null); return; }
     const dt = e.timeStamp - pr.t0;
+    if (wasModifier(pr.id) && (pr.mode === 'pending' || pr.mode === 'inert')) { this.requestRender(); return; }
     switch (pr.mode) {
       case 'pending':
         if (!pr.moved && dt < TAP_MS && pr.type !== 'pen') this.tap(pr.sx, pr.sy);
+        else if (STUDIO && (this.idle || this.shape)) { /* nothing to lay down */ }
         else if (this.canDraw(pr)) {
           // a short press: one dab
           this.commitFloat(); this.endResize();
@@ -645,7 +749,13 @@ export class App {
         break;
       case 'draw': this.endStroke(); break;
       case 'pick': this.pickAt(e.clientX, e.clientY, false, true); break;
-      case 'xform': this.xformGrab = null; break;
+      case 'xform': {
+        // a tap on a handle switches between scaling and distorting
+        const k = this.xformGrab?.kind;
+        if (STUDIO && !pr.moved && dt < 350 && k && k !== 'move' && this.float && !this.float.layers.some((l) => l.media)) this.float.distort = !this.float.distort;
+        this.xformGrab = null; break;
+      }
+      case 'shape': this.placeShape(); break;
       case 'resize': {
         const r = this.resizeDrag!; this.resizeDrag = null; this.ui.dimLabel(null);
         this.applyResize(r.x0, r.y0, r.x1, r.y1);
@@ -662,6 +772,7 @@ export class App {
     if (pr.mode === 'draw') { cancelStroke ? this.engine.cancel() : this.endStroke(); }
     if (pr.mode === 'pick') this.ui.loupe(null);
     if (pr.mode === 'resize') { this.resizeDrag = null; this.ui.dimLabel(null); }
+    if (pr.mode === 'shape') this.shapeDrag = null;
     this.primary = null;
     this.requestRender();
   }
@@ -669,7 +780,8 @@ export class App {
   private tap(x: number, y: number) {
     const p = this.view.toDoc(x, y);
     if (this.float) {
-      // a tap outside the floating box ends the transform
+      // with a Shift finger a tap adds another layer to the selection; otherwise a tap outside ends the transform
+      if (STUDIO && modifiers().shift) { const i = this.layerAt(p.x, p.y); if (i >= 0) { this.startFloat(i, true); return; } }
       this.commitFloat();
       return;
     }
@@ -678,7 +790,15 @@ export class App {
     if (ml) { this.toggleMedia(ml); return; }
     if (this.waveFor) { this.waveFor = null; this.requestRender(); return; }
     const i = this.layerAt(p.x, p.y);
-    if (i >= 0) this.startFloat(i);
+    if (i >= 0) this.startFloat(i, STUDIO && modifiers(this.primary ? [this.primary.id] : []).shift);
+  }
+
+  private dragShape(x: number, y: number) {
+    const S = this.shapeDrag;
+    if (!S) return;
+    const m = modifiers(this.primary ? [this.primary.id] : []);
+    S.b = this.view.toDoc(x, y); S.shift = m.shift; S.alt = m.alt;
+    this.requestRender();
   }
 
   // ---- eyedropper
@@ -766,41 +886,60 @@ export class App {
   // ---- transform dragging
   private hitXform(x: number, y: number): string | null {
     const h = this.xformHandles();
-    const near = (p: { x: number; y: number }, r = 22) => Math.hypot(p.x - x, p.y - y) < r;
-    if (near(h.rot)) return 'rot';
+    const near = (p: { x: number; y: number }, r = 24) => Math.hypot(p.x - x, p.y - y) < r;
     for (let i = 0; i < 4; i++) if (near(h.corners[i])) return 'c' + i;
-    for (let i = 0; i < 4; i++) if (near(h.edges[i], 18)) return 'e' + i;
-    // inside box?
-    const f = this.float!, m = this.floatMatrix(f).inverse();
-    const d = this.view.toDoc(x, y), p = m.transformPoint(new DOMPoint(d.x, d.y));
-    const b = f.box, pad = 14 / this.view.s;
-    if (p.x > b.x - pad && p.x < b.x + b.w + pad && p.y > b.y - pad && p.y < b.y + b.h + pad) return 'move';
+    for (let i = 0; i < 4; i++) if (near(h.edges[i], 20)) return 'e' + i;
+    const d = this.view.toDoc(x, y);
+    if (inQuad(this.float!.q, d.x, d.y)) return 'move';
+    // a little slack round the frame
+    const pad = 14;
+    for (let i = 0; i < 4; i++) {
+      const a = h.corners[i], b = h.corners[(i + 1) % 4], ab = sub(b, a), t = clamp(dot(sub({ x, y }, a), ab) / (dot(ab, ab) || 1));
+      if (Math.hypot(a.x + ab.x * t - x, a.y + ab.y * t - y) < pad) return 'move';
+    }
     return null;
   }
+  /**
+   * Corners scale and turn in proportion; sides stretch freely (in proportion with a Shift finger).
+   * In distort mode a corner moves alone (with Shift, it and its partner move apart in perspective);
+   * a side moves its edge (with Shift, it slides along itself: skew).
+   */
   private dragXform(x: number, y: number) {
-    const G = this.xformGrab!, f = this.float!, f0 = G.f0;
-    const c = G.c; // screen centre at grab time
-    if (G.kind === 'move') {
-      const a = this.view.toDoc(G.sx, G.sy), b = this.view.toDoc(x, y);
-      f.tx = f0.tx + b.x - a.x; f.ty = f0.ty + b.y - a.y;
-    } else if (G.kind === 'rot') {
-      let r = f0.rot + Math.atan2(y - c.y, x - c.x) - Math.atan2(G.sy - c.y, G.sx - c.x);
-      const sn = Math.round(r / (Math.PI / 4)) * (Math.PI / 4);
-      if (Math.abs(r - sn) < 0.05) r = sn;
-      f.rot = r;
-    } else if (G.kind[0] === 'c') {
-      const k = Math.hypot(x - c.x, y - c.y) / Math.max(1, Math.hypot(G.sx - c.x, G.sy - c.y));
-      f.sx = f0.sx * k; f.sy = f0.sy * k;
-    } else {
+    const G = this.xformGrab!, f = this.float!, q0 = G.q0;
+    const a = this.view.toDoc(G.sx, G.sy), b = this.view.toDoc(x, y);
+    const d = sub(b, a);
+    const m = modifiers(this.primary ? [this.primary.id] : []);
+    let q = q0.map((p) => ({ ...p }));
+    if (G.kind === 'move') q = q0.map((p) => addv(p, d));
+    else if (G.kind[0] === 'c') {
       const i = +G.kind[1];
-      // project onto the box's local axis
-      const ax = i % 2 === 0 ? -Math.PI / 2 : 0;
-      const ang = f0.rot + ax + this.view.r;
-      const ux = Math.cos(ang), uy = Math.sin(ang);
-      const d0 = (G.sx - c.x) * ux + (G.sy - c.y) * uy, d1 = (x - c.x) * ux + (y - c.y) * uy;
-      const k = Math.abs(d0) > 2 ? d1 / d0 : 1;
-      if (i % 2 === 0) f.sy = f0.sy * k; else f.sx = f0.sx * k;
+      if (!f.distort) {
+        const c = { x: (q0[0].x + q0[1].x + q0[2].x + q0[3].x) / 4, y: (q0[0].y + q0[1].y + q0[2].y + q0[3].y) / 4 };
+        const A = sub(q0[i], c), B = sub(addv(q0[i], d), c);
+        const k = Math.hypot(B.x, B.y) / (Math.hypot(A.x, A.y) || 1);
+        let th = Math.atan2(B.y, B.x) - Math.atan2(A.y, A.x);
+        const step = m.shift ? Math.PI / 12 : Math.PI / 4, sn = Math.round(th / step) * step;
+        if (m.shift || Math.abs(th - sn) < 0.04) th = sn;
+        const cs = Math.cos(th) * k, sn2 = Math.sin(th) * k;
+        q = q0.map((p) => { const v = sub(p, c); return { x: c.x + v.x * cs - v.y * sn2, y: c.y + v.x * sn2 + v.y * cs }; });
+      } else if (!m.shift) q[i] = addv(q0[i], d);
+      else {
+        const iv = [3, 2, 1, 0][i], ih = [1, 0, 3, 2][i];
+        const v = unit(sub(q0[iv], q0[i])), hh = unit(sub(q0[ih], q0[i]));
+        const dv = dot(d, v), dh = dot(d, hh);
+        if (Math.abs(dv) >= Math.abs(dh)) { q[i] = addv(q0[i], v, dv); q[iv] = addv(q0[iv], v, -dv); }
+        else { q[i] = addv(q0[i], hh, dh); q[ih] = addv(q0[ih], hh, -dh); }
+      }
+    } else {
+      const i = +G.kind[1], j = (i + 1) % 4, oi = (i + 2) % 4, oj = (i + 3) % 4;
+      if (!f.distort) {
+        const mO = midp(q0[oi], q0[oj]), u = sub(midp(q0[i], q0[j]), mO), t = dot(d, u) / (dot(u, u) || 1);
+        if (!m.shift) { q[i] = addv(q0[i], u, t); q[j] = addv(q0[j], u, t); }
+        else q = q0.map((p) => addv(mO, sub(p, mO), 1 + t));
+      } else if (!m.shift) { q[i] = addv(q0[i], d); q[j] = addv(q0[j], d); }
+      else { const e = unit(sub(q0[j], q0[i])), t = dot(d, e); q[i] = addv(q0[i], e, t); q[j] = addv(q0[j], e, t); }
     }
+    f.q = q;
     this.requestRender();
   }
 

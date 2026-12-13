@@ -1,6 +1,7 @@
 // Stroke engine: path conditioning (smooth.ts) → spaced dabs / pen nib / knife → stroke buffer.
 import { Brush, getTip, getGrain, softTip, knifeRelief, PenOpts } from './brushes';
 import { LivePath, fitStroke, smoothAmount, SPt } from './smooth';
+import { RibbonWalker, ribbonTex, ribbonPreview } from './ribbon';
 import { Doc, Layer, History, pixelCmd } from './doc';
 import { RGB, rgbStr, clamp, lerp, makeCanvas, ctx2d, Rect, emptyRect, rectUnionPt, clipRect, rectUnion, rgbToHsv, hsvToRgb, rng } from './util';
 
@@ -12,8 +13,6 @@ type Pt = SPt;
 // ---------------------------------------------------------------- dab painter (shared with previews)
 const scratch = makeCanvas(64, 64);
 const sctx = ctx2d(scratch);
-const sampler = makeCanvas(4, 4);
-const samctx = ctx2d(sampler, { willReadFrequently: true });
 const tintCache = new Map<string, HTMLCanvasElement>();
 
 function tinted(tip: HTMLCanvasElement, tipKey: string, color: string) {
@@ -32,6 +31,19 @@ function tinted(tip: HTMLCanvasElement, tipKey: string, color: string) {
 }
 
 export interface DabOpts { brush: Brush; color: RGB; size: number; flow: number; soft?: boolean }
+/** A small copy of the layer in memory, read once per stroke: reading the GPU canvas dab by dab stalls phones. */
+export interface Sampler { d: Uint8ClampedArray; w: number; h: number; k: number }
+export function makeSampler(c: HTMLCanvasElement): Sampler {
+  const k = Math.max(1, Math.max(c.width, c.height) / 640);
+  const w = Math.max(1, Math.round(c.width / k)), h = Math.max(1, Math.round(c.height / k));
+  const s = makeCanvas(w, h), g = ctx2d(s, { willReadFrequently: true });
+  g.drawImage(c, 0, 0, w, h);
+  const d = g.getImageData(0, 0, w, h).data;
+  s.width = s.height = 1;
+  return { d, w, h, k };
+}
+/** The paint tool lays opaque paint; only the opacity knob makes it see-through. */
+export const opaque = (b: Brush): Brush => ({ ...b, flow: 1, pOpacity: 0, opacityJitter: 0 });
 
 export class Painter {
   dirty: Rect = emptyRect();
@@ -39,7 +51,7 @@ export class Painter {
   private palette: string[] = [];
   private mixColor: RGB;
   private dabCount = 0;
-  constructor(public o: DabOpts, public target: CanvasRenderingContext2D, private sampleFrom: HTMLCanvasElement | null) {
+  constructor(public o: DabOpts, public target: CanvasRenderingContext2D, private sampleFrom: Sampler | null) {
     this.mixColor = { ...o.color };
     const b = o.brush;
     if (b.hueJitter || b.lightJitter) {
@@ -118,15 +130,18 @@ export class Painter {
   private wetColor(x: number, y: number, size: number): RGB {
     const b = this.o.brush;
     if (this.dabCount++ % 3 === 0) {
-      const r = Math.max(1, size * 0.35);
-      samctx.clearRect(0, 0, 4, 4);
-      samctx.drawImage(this.sampleFrom!, x - r, y - r, r * 2, r * 2, 0, 0, 4, 4);
-      const d = samctx.getImageData(0, 0, 4, 4).data;
-      let R = 0, G = 0, B = 0, A = 0;
-      for (let i = 0; i < 64; i += 4) { const a = d[i + 3]; R += d[i] * a; G += d[i + 1] * a; B += d[i + 2] * a; A += a; }
+      const S = this.sampleFrom!, r = Math.max(1, size * 0.35);
+      let R = 0, G = 0, B = 0, A = 0, n = 0;
+      for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) {
+        const sx = Math.floor((x - r + (r * 2 * (i + 0.5)) / 4) / S.k), sy = Math.floor((y - r + (r * 2 * (j + 0.5)) / 4) / S.k);
+        n++;
+        if (sx < 0 || sy < 0 || sx >= S.w || sy >= S.h) continue;
+        const o = (sy * S.w + sx) * 4, a = S.d[o + 3];
+        R += S.d[o] * a; G += S.d[o + 1] * a; B += S.d[o + 2] * a; A += a;
+      }
       const m = this.mixColor;
       if (A > 0) {
-        const cov = A / (16 * 255), k = b.wet * cov * 0.55;
+        const cov = A / (n * 255), k = b.wet * cov * 0.55;
         m.r = lerp(m.r, R / A, k); m.g = lerp(m.g, G / A, k); m.b = lerp(m.b, B / A, k);
       }
       // the brush slowly reloads its own paint
@@ -341,6 +356,9 @@ export class StrokeEngine {
   private isPen = false;
   private viewScale = 1;
   private kn = makeCanvas(8, 8);
+  private sampler: Sampler | null = null;
+  private ribbon = false;
+  private final = false;
 
   constructor(private doc: Doc, private history: History) {
     this.pre = makeCanvas(doc.w, doc.h); this.preCtx = ctx2d(this.pre);
@@ -356,7 +374,10 @@ export class StrokeEngine {
     this.layer = layer; this.tool = tool; this.brush = brush; this.st = st; this.color = color; this.opacity = st.opacity;
     this.isPen = isPen; this.viewScale = viewScale;
     this.total = emptyRect(); this.raw = []; this.cutPts = [];
-    this.speed = 0; this.lastRaw = null;
+    this.speed = 0; this.lastRaw = null; this.final = false;
+    this.ribbon = tool === 'knife' && brush.ribbon !== undefined && !!ribbonTex(brush.ribbon, color);
+    const wet = (tool === 'brush' || tool === 'paint' || tool === 'knife') && brush.wet > 0 && !this.ribbon;
+    this.sampler = wet ? makeSampler(layer.canvas) : null;
     if (tool !== 'cutter') {
       // snapshot via GPU copy
       this.preCtx.globalCompositeOperation = 'copy';
@@ -373,16 +394,18 @@ export class StrokeEngine {
   private makeWalker() {
     const { tool, brush, st, layer } = this;
     const target = tool === 'smudge' ? layer!.ctx : this.bufCtx;
-    const flow = tool === 'smudge' ? 1 : tool === 'paint' ? brush.flow * 0.8 : brush.flow;
-    const wet = (tool === 'brush' || tool === 'paint' || tool === 'knife') && brush.wet > 0;
-    this.painter = new Painter({ brush, color: this.color, size: st.size, flow, soft: tool === 'paint' }, target, wet ? layer!.canvas : null);
-    if (tool === 'cutter') {
+    const b = tool === 'paint' ? opaque(brush) : brush;
+    const flow = tool === 'smudge' ? 1 : b.flow;
+    this.painter = new Painter({ brush: b, color: this.color, size: st.size, flow, soft: tool === 'paint' }, target, this.sampler);
+    if (this.ribbon) {
+      this.walker = new RibbonWalker(this.bufCtx, ribbonTex(brush.ribbon!, this.color)!, st.size, this.final, this.painter);
+    } else if (tool === 'cutter') {
       const self = this;
       this.walker = { feed(p) { self.cutPts.push(p); }, finish() {} };
     } else if (tool === 'pen') {
       this.walker = new PenWalker(this.painter, { ...(st.pen ?? { preset: 0, angle: 12, tilt: 0 }), size: st.size, isPen: this.isPen, docPerScreen: 1 / this.viewScale });
     } else {
-      this.walker = new DabWalker(this.painter, brush, st.size, flow, this.isPen, Math.max(0.6, 0.5 / this.viewScale));
+      this.walker = new DabWalker(this.painter, b, st.size, flow, this.isPen, Math.max(0.6, 0.5 / this.viewScale));
       if (tool === 'smudge') this.setupSmudge(st.size);
     }
   }
@@ -407,7 +430,7 @@ export class StrokeEngine {
     if (!this.active) return false;
     this.live.finish();
     this.walker.finish();
-    if (smoothAmount(this.st.smooth) > 0.02 && this.raw.length > 3) this.relay();
+    if (this.ribbon || (smoothAmount(this.st.smooth) > 0.02 && this.raw.length > 3)) this.relay();
     else this.flush();
     this.active = false;
     if (this.tool === 'cutter') return false;
@@ -423,7 +446,7 @@ export class StrokeEngine {
   }
 
   private relay() {
-    const pts = fitStroke(this.raw, this.st.smooth, 1 / this.viewScale);
+    const pts = this.raw.length > 3 ? fitStroke(this.raw, this.st.smooth, 1 / this.viewScale) : this.raw.map((q) => ({ ...q }));
     if (this.tool === 'cutter') { this.cutPts = pts; return; }
     this.flush();
     const L = this.layer!;
@@ -435,6 +458,7 @@ export class StrokeEngine {
       const r = clipRect(this.bufUsed, this.doc.w, this.doc.h);
       if (r) this.bufCtx.clearRect(r.x, r.y, r.w, r.h);
     }
+    this.final = true;
     this.makeWalker();
     for (const p of pts) this.walker.feed(p);
     this.walker.finish();
@@ -465,7 +489,7 @@ export class StrokeEngine {
     const d = this.painter.dirty;
     if (!isFinite(d.x)) return;
     let relief = 0;
-    if (this.tool === 'knife') {
+    if (this.tool === 'knife' && !this.ribbon) {
       // the relief reads neighbours, so recompute a margin around the new paint
       relief = knifeRelief(this.st.size);
       const m = Math.ceil(relief * 2 + 3);
@@ -483,7 +507,7 @@ export class StrokeEngine {
     g.drawImage(this.pre, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
     g.globalAlpha = this.opacity;
     g.globalCompositeOperation = this.tool === 'eraser' ? 'destination-out' : this.brush.blend;
-    if (this.tool === 'knife') {
+    if (this.tool === 'knife' && !this.ribbon) {
       const k = this.kn;
       if (k.width < r.w || k.height < r.h) { k.width = Math.max(k.width, r.w); k.height = Math.max(k.height, r.h); }
       const kg = ctx2d(k);
@@ -541,9 +565,11 @@ export class StrokeEngine {
 // ---------------------------------------------------------------- previews
 /** Draws an S-shaped sample stroke for the brush library (no stabiliser). */
 export function previewStroke(g: CanvasRenderingContext2D, w: number, h: number, brush: Brush, color: RGB, sizeOverride?: number, kind: 'soft' | 'knife' | '' = '') {
+  if (brush.ribbon !== undefined) { ribbonPreview(g, w, h, brush.ribbon, color); return; }
+  if (kind === 'soft') brush = opaque(brush);
   const size = sizeOverride ?? Math.min(h * 0.42, Math.max(3, brush.size * 0.9));
   const buf = makeCanvas(w, h), bg = ctx2d(buf);
-  const painter = new Painter({ brush, color, size, flow: kind === 'soft' ? brush.flow * 0.8 : brush.flow, soft: kind === 'soft' }, bg, null);
+  const painter = new Painter({ brush, color, size, flow: brush.flow, soft: kind === 'soft' }, bg, null);
   const walker = new DabWalker(painter, brush, size, brush.flow, true, 0.5);
   const pad = Math.min(w * 0.12, size * 0.8 + 6);
   const N = 60;
@@ -557,7 +583,7 @@ export function previewStroke(g: CanvasRenderingContext2D, w: number, h: number,
   walker.finish();
   if (kind === 'knife') impasto(buf, w, h, knifeRelief(size) * 1.4);
   g.save();
-  g.globalAlpha = Math.max(brush.opacity, 0.85);
+  g.globalAlpha = kind === 'soft' ? 1 : Math.max(brush.opacity, 0.85);
   g.globalCompositeOperation = brush.blend === 'lighter' ? 'lighter' : 'source-over';
   g.drawImage(buf, 0, 0);
   g.restore();

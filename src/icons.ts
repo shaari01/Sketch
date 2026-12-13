@@ -5,6 +5,8 @@ import { STUDIO } from './config';
 
 /** Studio uses the artist's own painted icons (public-studio/ui). */
 export const pic = (name: string) => `<img class="pic" src="ui/${name}.webp" alt="" draggable="false">`;
+/** A painted icon whose paint takes the colour in hand (see tint.ts). */
+export const tpic = (name: string) => `<img class="pic" data-tint="${name}" src="ui/${name}.webp" alt="" draggable="false">`;
 
 let uid = 0;
 type Stop = [number, string, number?];

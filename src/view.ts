@@ -1,6 +1,7 @@
 // Screen ⇄ document transform with pan, zoom and rotation, plus the compositor.
 import { Doc, Layer } from './doc';
-import { makeCanvas, ctx2d } from './util';
+import { makeCanvas, ctx2d, Rect } from './util';
+import { drawQuad, P } from './warp';
 
 export class View {
   x = 0; y = 0; s = 1; r = 0; // screen = T(x,y)·R(r)·S(s)·doc
@@ -35,7 +36,7 @@ function checkerPattern(g: CanvasRenderingContext2D) {
   return checker!;
 }
 
-export interface FloatLayer { layer: Layer; m: DOMMatrix }
+export interface FloatLayer { layers: Layer[]; box: Rect; q: P[]; m: DOMMatrix | null }
 
 export function composite(g: CanvasRenderingContext2D, doc: Doc, view: View, dpr: number, vw: number, vh: number, float: FloatLayer | null) {
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -67,9 +68,9 @@ export function composite(g: CanvasRenderingContext2D, doc: Doc, view: View, dpr
   for (const l of doc.layers) {
     if (!l.visible) continue;
     g.globalAlpha = l.opacity;
-    if (float && float.layer === l) {
-      g.setTransform(base.multiply(float.m));
-      g.drawImage(l.canvas, 0, 0);
+    if (float && float.layers.includes(l)) {
+      if (float.m) { g.setTransform(base.multiply(float.m)); g.drawImage(l.canvas, 0, 0); }
+      else drawQuad(g, l.canvas, float.box, float.q, 10);
       g.setTransform(base);
     } else g.drawImage(l.canvas, 0, 0);
   }

@@ -38,6 +38,7 @@ export interface Brush {
   blend: Blend;
   wet: number;           // colour pick-up from canvas (paint mixing)
   speedThin: number;     // thin line with speed when there is no pen pressure
+  ribbon?: number;       // knife mark painted from a real stroke (ribbon.ts)
 }
 
 // ---------------------------------------------------------------- tip shapes
@@ -337,7 +338,7 @@ export function softTip(tip: HTMLCanvasElement): HTMLCanvasElement {
   g.drawImage(tip, (R * (1 - k)) / 2, (R * (1 - k)) / 2, R * k, R * k);
   const img = g.getImageData(0, 0, R, R), d = img.data;
   const a = new Float32Array(R * R), b = new Float32Array(R * R);
-  for (let i = 0; i < R * R; i++) a[i] = d[i * 4 + 3];
+  for (let i = 0; i < R * R; i++) a[i] = Math.min(255, d[i * 4 + 3] * 1.8);
   const rad = Math.max(1, Math.round(R * 0.07));
   const pass = (src: Float32Array, dst: Float32Array, horiz: boolean) => {
     for (let o = 0; o < R; o++) {
@@ -617,6 +618,8 @@ export const KNIVES: Brush[] = [
   knifeBrush({ shape: 'blade', th: 0.3, streak: 0.75 }, { size: 32, flow: 0.8, grain: G('rough', 0.42, 1, 0.3), wet: 0.08 }),
   knifeBrush({ shape: 'blade', th: 0.4, streak: 0.18 }, { size: 46, flow: 1, wet: 0.3 }),
 ];
+// the twenty marks of real knife strokes, laid along the path
+for (let i = 0; i < 20; i++) KNIVES.push(knifeBrush({ shape: 'blade', th: 0.3, streak: 0.3 }, { size: 70, ribbon: i, wet: 0 }));
 KNIVES.forEach((b, i) => (b.id = i));
 /** Height of the paint ridge the knife leaves, in document px. */
 export const knifeRelief = (size: number) => clamp(size * 0.09, 1.6, 9);

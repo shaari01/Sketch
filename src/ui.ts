@@ -6,6 +6,10 @@ import { previewStroke, Tool, Painter, PenWalker } from './stroke';
 import { STUDIO } from './config';
 import { createMedia, renderMedia } from './media';
 import * as I from './icons';
+import { tintAll } from './tint';
+import { preloadRibbons, ribbonReady } from './ribbon';
+import { SHAPES } from './shapes';
+import { modifiers } from './mods';
 import { RGB, HSV, hsvToRgb, rgbToHsv, rgbStr, hex, parseHex, shade, clamp, makeCanvas, ctx2d, roundRgb } from './util';
 import { makePng, makeJpg, makePsd, makePdf, deliver } from './exporter';
 
@@ -66,7 +70,10 @@ export class UI {
     this.loupeEl.id = 'loupe'; this.loupeEl.innerHTML = '<div></div><div></div>';
     this.root.append(this.num, this.preview, this.toastEl, this.loupeEl, this.dim);
     this.refreshTools(); this.refreshColor(); this.refreshPads();
+    if (STUDIO) preloadRibbons();
   }
+  brushesOpen() { return this.brushes.classList.contains('open'); }
+  layersOpen() { return this.layers.classList.contains('open'); }
 
   // ---------------------------------------------------------------- tools
   private buildTools() {
@@ -76,7 +83,7 @@ export class UI {
     onTap(this.layersBtn, () => this.togglePanel(this.layers, () => this.refreshLayers()));
     col.append(this.layersBtn, el('div', 'sep'));
     const mk: [Tool, string][] = STUDIO
-      ? (['pen', 'brush', 'paint', 'knife', 'smudge', 'eraser', 'cutter'] as Tool[]).map((t) => [t, I.pic(t)])
+      ? (['pen', 'brush', 'paint', 'knife', 'smudge', 'eraser', 'cutter'] as Tool[]).map((t) => [t, t === 'cutter' ? I.pic(t) : I.tpic(t)])
       : [['brush', I.iconBrush()], ['smudge', I.iconSmudge()], ['eraser', I.iconEraser()]];
     for (const [t, svg] of mk) {
       const b = btn(svg);
@@ -91,61 +98,62 @@ export class UI {
     }
     this.drop = btn(''); this.drop.id = 'drop';
     if (STUDIO) {
-      // a small palette that fades away until it is touched
-      this.drop.innerHTML = I.pic('palette');
+      // the palette, its paint in the colour in hand; it can be pushed off to the right
+      this.drop.innerHTML = I.tpic('palette');
       this.drop.classList.add('palette');
-      const wake = () => {
-        this.drop.classList.remove('idle'); clearTimeout(this.palTimer);
-        this.palTimer = window.setTimeout(() => this.drop.classList.add('idle'), 2600);
-      };
-      this.drop.addEventListener('pointerdown', wake, true);
-      wake();
     }
     onTap(this.drop, () => this.togglePanel(this.colors, () => this.drawWheel()));
     this.root.append(col, this.drop);
-    this.hideable(col, STUDIO ? 'up' : 'right');
+    this.hideable(col, STUDIO ? 'up' : 'right', '', () => this.closeRuler());
+    if (STUDIO) this.hideable(this.drop, 'right', 'pal');
     this.buildInstall();
   }
 
   private rulerBtn: HTMLButtonElement | null = null;
-  private palTimer = 0;
-  private rulerMenu = el('div', 'panel');
+  private rulerMenu = el('div');
+  private shapeBtns = new Map<string, HTMLButtonElement>();
+  /** The ruler opens a column of shapes under it; a shape chosen there is drawn by dragging on the paper. */
   private toggleRuler() {
     const m = this.rulerMenu;
-    if (m.classList.contains('open')) { m.classList.remove('open'); this.rulerBtn?.classList.remove('on'); return; }
-    this.app.commitFloat(); this.closePanels();
+    if (m.classList.contains('open')) { this.closeRuler(); return; }
+    this.closePanels();
     if (!m.childElementCount) {
       m.id = 'rulermenu';
       m.addEventListener('pointerdown', (e) => e.stopPropagation());
-      const items: [string, (x: typeof import('./inserts')) => void][] = [
-        ['square', (x) => x.insertShape(this.app, 'square')],
-        ['circle', (x) => x.insertShape(this.app, 'circle')],
-        ['triangle', (x) => x.insertShape(this.app, 'triangle')],
-        ['hline', (x) => x.insertLine(this.app, 'h')],
-        ['vline', (x) => x.insertLine(this.app, 'v')],
-      ];
-      for (const [n, f] of items) {
-        const b = btn(I.pic(n));
-        onTap(b, async () => { this.closePanels(); f(await import('./inserts')); this.refreshLayers(); });
+      for (const k of SHAPES) {
+        const b = btn(I.pic('sh-' + k));
+        onTap(b, () => { this.app.armShape(this.app.shape === k ? null : k); });
+        this.shapeBtns.set(k, b);
         m.append(b);
       }
       this.root.append(m);
     }
     const r = this.rulerBtn!.getBoundingClientRect();
-    m.style.left = Math.max(8, r.left) + 'px';
-    m.classList.add('open'); this.rulerBtn!.classList.add('on');
+    m.style.left = r.left + 'px'; m.style.top = r.bottom + 2 + 'px';
+    m.style.setProperty('--btn', r.width + 'px');
+    m.classList.add('open');
+    this.app.armShape(this.app.shape ?? 'line');
+  }
+  closeRuler() {
+    if (!this.rulerMenu.classList.contains('open')) return;
+    this.rulerMenu.classList.remove('open');
+    if (this.app.shape) this.app.armShape(null); else this.refreshTools();
   }
 
-  /** The tool bar can be pushed off the screen; a small arrow at the edge brings it back. */
-  private hideable(bar: HTMLElement, dir: 'up' | 'right') {
-    const tab = btn(I.iconChevron(dir === 'up' ? 'down' : 'left'), 'edgetab ' + dir);
+  /** A bar or knob can be pushed off the screen; a small arrow left at the edge brings it back. */
+  private hideable(bar: HTMLElement, dir: 'up' | 'right' | 'left' | 'down', cls = '', onAway?: () => void) {
+    const back: Record<string, 'down' | 'left' | 'right' | 'up'> = { up: 'down', right: 'left', left: 'right', down: 'up' };
+    const tab = btn(I.iconChevron(back[dir]), 'edgetab ' + dir + (cls ? ' ' + cls : ''));
     this.root.append(tab);
     const set = (away: boolean) => {
       bar.classList.toggle('away', away); tab.classList.toggle('show', away);
-      if (away) this.closePanels();
+      if (away) { this.closePanels(); onAway?.(); }
     };
-    const away = (dx: number, dy: number) => (dir === 'up' ? dy < -28 && Math.abs(dy) > Math.abs(dx) : dx > 28 && Math.abs(dx) > Math.abs(dy));
-    const back = (dx: number, dy: number) => (dir === 'up' ? dy > 14 : dx < -14);
+    const T = 28;
+    const away = (dx: number, dy: number) =>
+      dir === 'up' ? dy < -T && Math.abs(dy) > Math.abs(dx) : dir === 'down' ? dy > T && Math.abs(dy) > Math.abs(dx)
+        : dir === 'right' ? dx > T && Math.abs(dx) > Math.abs(dy) : dx < -T && Math.abs(dx) > Math.abs(dy);
+    const ret = (dx: number, dy: number) => (dir === 'up' ? dy > 14 : dir === 'down' ? dy < -14 : dir === 'right' ? dx < -14 : dx > 14);
     const track = (target: HTMLElement, test: (dx: number, dy: number) => boolean, act: () => void, tapToo: boolean) => {
       target.addEventListener('pointerdown', (e) => {
         const x0 = e.clientX, y0 = e.clientY, t0 = e.timeStamp;
@@ -163,7 +171,7 @@ export class UI {
       }, true);
     };
     track(bar, away, () => set(true), false);
-    track(tab, back, () => set(false), true);
+    track(tab, ret, () => set(false), true);
     tab.addEventListener('pointerdown', (e) => e.stopPropagation());
   }
 
@@ -184,7 +192,11 @@ export class UI {
     this.root.append(b);
   }
   refreshTools() {
-    for (const t of Object.keys(this.toolBtns) as Tool[]) this.toolBtns[t].classList.toggle('on', t === this.app.tool);
+    const app = this.app, inHand = !app.idle && !app.shape;
+    for (const t of Object.keys(this.toolBtns) as Tool[]) this.toolBtns[t].classList.toggle('on', inHand && t === app.tool);
+    this.rulerBtn?.classList.toggle('on', !!app.shape);
+    for (const [k, b] of this.shapeBtns) b.classList.toggle('on', k === app.shape);
+    if (!app.shape && this.rulerMenu.classList.contains('open')) this.rulerMenu.classList.remove('open');
     this.refreshPads();
     if (this.brushes.classList.contains('open')) this.fillOptions();
   }
@@ -199,8 +211,7 @@ export class UI {
   }
   toggleBrushes() { this.togglePanel(this.brushes, () => this.fillOptions()); }
   closePanels(soft = false) {
-    for (const p of soft ? [this.brushes, this.colors, this.exp, this.addMenu, this.rulerMenu] : [this.brushes, this.colors, this.layers, this.exp, this.addMenu, this.rulerMenu]) p.classList.remove('open');
-    this.rulerBtn?.classList.remove('on');
+    for (const p of soft ? [this.brushes, this.colors, this.exp, this.addMenu] : [this.brushes, this.colors, this.layers, this.exp, this.addMenu]) p.classList.remove('open');
     this.scrim.classList.remove('open');
     this.layersBtn?.classList.toggle('on', this.layers.classList.contains('open'));
     if (!soft) this.menuFor = null;
@@ -248,9 +259,10 @@ export class UI {
     const toV = (s: number) => Math.log(s) / Math.log(SMAX), fromV = (v: number) => Math.exp(clamp(v) * Math.log(SMAX));
     const len = () => Math.max(64, Math.min(86, innerHeight * 0.1));
     const drag = (k: HTMLElement, isSize: boolean, f: (d: number) => void) => {
-      let last = 0, on = false;
+      let last = 0, on = false, start = 0;
       k.addEventListener('pointerdown', (e) => {
         e.stopPropagation(); on = true; last = isSize ? e.clientY : e.clientX;
+        start = isSize ? this.app.set.size : this.app.set.opacity;
         this.wakeKnobs(); clearTimeout(this.idleTimer);
         k.setPointerCapture(e.pointerId); k.classList.add('on');
         (isSize ? this.guideV : this.guideH).classList.add('show');
@@ -264,6 +276,8 @@ export class UI {
       });
       const end = () => {
         if (!on) return; on = false; k.classList.remove('on');
+        // pushed away rather than turned: keep the value it had
+        if (k.classList.contains('away')) { if (isSize) this.app.set.size = start; else this.app.set.opacity = start; this.refreshPads(); }
         this.guideV.classList.remove('show'); this.guideH.classList.remove('show');
         this.preview.classList.remove('show'); this.num.classList.remove('show');
         this.app.savePrefs(); this.rememberBrushSettings();
@@ -278,6 +292,9 @@ export class UI {
     (this as any).toV = toV; (this as any).len = len;
     addEventListener('resize', () => this.refreshPads());
     this.wakeKnobs();
+    // each knob can be pushed off at the corner: the ball to the left, the cube down
+    this.hideable(this.padV, 'left', 'kb');
+    this.hideable(this.padH, 'down', 'kc');
   }
   refreshPads() {
     const s = this.app.set, toV = (this as any).toV as (n: number) => number, L = (this as any).len() as number;
@@ -288,9 +305,9 @@ export class UI {
     // the knobs wear the current colour
     const c = this.app.color, lum = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
     st.setProperty('--kc', rgbStr(c));
-    st.setProperty('--kh', rgbStr(shade(c, 0.55)));
-    st.setProperty('--kl', rgbStr(shade(c, -0.5)));
-    st.setProperty('--ko', lum > 200 ? 'rgba(0,0,0,.35)' : lum < 40 ? 'rgba(255,255,255,.35)' : 'rgba(255,255,255,0)');
+    st.setProperty('--kh', rgbStr(shade(c, 0.3)));
+    st.setProperty('--kl', rgbStr(shade(c, -0.18)));
+    st.setProperty('--ko', lum > 200 ? 'rgba(0,0,0,.35)' : lum < 50 ? 'rgba(255,255,255,.55)' : 'rgba(255,255,255,.25)');
   }
   private showPreview(size: boolean) {
     const s = this.app.set, app = this.app;
@@ -359,16 +376,45 @@ export class UI {
     if (t === 'knife') this.showKnives();
     if (t === 'pen') this.showPen();
   }
+  private kprev = new Map<number, HTMLCanvasElement>();
+  private kprevColor = '';
+  private kToken = 0;
+  /** Knife list: drawn a few at a time, kept until the colour changes, so the panel opens at once. */
   private showKnives() {
     const dpr = Math.min(2, devicePixelRatio || 1), W = Math.max(200, this.brushes.clientWidth - 24 || 280), H = 64;
+    const col = this.app.color, key = hex(col);
+    if (key !== this.kprevColor) { this.kprevColor = key; for (const c of this.kprev.values()) c.dataset.todo = '1'; }
     this.klist.replaceChildren();
+    const pending: [HTMLCanvasElement, number][] = [];
     KNIVES.forEach((kb, i) => {
-      const c = makeCanvas(W * dpr, H * dpr);
-      previewStroke(ctx2d(c), c.width, c.height, kb, { r: 226, g: 150, b: 40 }, Math.min(H * dpr * 0.5, kb.size * dpr * 0.9), 'knife');
+      let c = this.kprev.get(i);
+      if (!c) {
+        c = makeCanvas(W * dpr, H * dpr); c.dataset.todo = '1'; this.kprev.set(i, c);
+        onTap(c, () => {
+          this.app.set.brush = i; this.app.set.size = kb.size; this.app.savePrefs(); this.refreshPads();
+          for (const [j, x] of this.kprev) x.classList.toggle('sel', j === i);
+        });
+      }
       c.classList.toggle('sel', i === this.app.set.brush);
-      onTap(c, () => { this.app.set.brush = i; this.app.set.size = kb.size; this.app.savePrefs(); this.refreshPads(); this.showKnives(); });
+      if (c.dataset.todo) pending.push([c, i]);
       this.klist.append(c);
     });
+    const token = ++this.kToken;
+    const work = () => {
+      if (token !== this.kToken) return;
+      const t = performance.now();
+      while (pending.length && performance.now() - t < 12) {
+        const [c, i] = pending.shift()!, kb = KNIVES[i];
+        const g = ctx2d(c); g.clearRect(0, 0, c.width, c.height);
+        if (kb.ribbon !== undefined) {
+          if (!ribbonReady(kb.ribbon)) continue;
+          previewStroke(g, c.width, c.height, kb, col);
+        } else previewStroke(g, c.width, c.height, kb, col, Math.min(c.height * 0.5, kb.size * dpr * 0.9), 'knife');
+        delete c.dataset.todo;
+      }
+      if (pending.length) requestAnimationFrame(work);
+    };
+    preloadRibbons().then(() => requestAnimationFrame(work));
   }
   private penPrev = makeCanvas(1, 1);
   private showPen() {
@@ -388,7 +434,7 @@ export class UI {
     const draw = () => {
       const g = ctx2d(pc); g.clearRect(0, 0, pc.width, pc.height);
       const size = H * dpr * 0.34;
-      const painter = new Painter({ brush: PEN_BRUSH, color: { r: 245, g: 245, b: 247 }, size, flow: 1 }, g, null);
+      const painter = new Painter({ brush: PEN_BRUSH, color: STUDIO ? app.color : { r: 245, g: 245, b: 247 }, size, flow: 1 }, g, null);
       const wk = new PenWalker(painter, { ...app.pen, size, isPen: false, docPerScreen: 1 });
       for (let i = 0; i <= 90; i++) {
         const t = i / 90, x = pc.width * (0.08 + 0.84 * t), y = pc.height * (0.5 + 0.3 * Math.sin(t * Math.PI * 2.2));
@@ -432,8 +478,12 @@ export class UI {
     paint();
   }
   private renderToken = 0;
+  private previewKey = '';
   private showGroup(g: number) {
     this.group = g;
+    // previews wear the colour in hand and the tool's way of laying it
+    const key = (STUDIO ? hex(this.app.color) : '') + (this.app.tool === 'paint' ? 's' : '');
+    if (key !== this.previewKey) { this.previewKey = key; for (const c of this.previews.values()) c.dataset.todo = '1'; }
     this.groupBtns.forEach((b, i) => b.classList.toggle('on', i === g));
     const list = brushesIn(g), sel = this.app.set.brush;
     this.blist.replaceChildren();
@@ -460,7 +510,7 @@ export class UI {
       while (pending.length && performance.now() - t < 14) {
         const [c, id] = pending.shift()!;
         const g2 = ctx2d(c); g2.clearRect(0, 0, c.width, c.height);
-        previewStroke(g2, c.width, c.height, BRUSHES[id], { r: 244, g: 244, b: 246 }, undefined, this.app.tool === 'paint' ? 'soft' : '');
+        previewStroke(g2, c.width, c.height, BRUSHES[id], STUDIO ? this.app.color : { r: 244, g: 244, b: 246 }, undefined, this.app.tool === 'paint' ? 'soft' : '');
         delete c.dataset.todo;
       }
       if (pending.length) requestAnimationFrame(work);
@@ -480,7 +530,7 @@ export class UI {
     s.brush = id;
     const m = s.mem?.[id];
     if (m) { s.size = m[0]; s.opacity = m[1]; }
-    else if (this.app.tool === 'brush' || this.app.tool === 'paint') { s.size = BRUSHES[id].size; s.opacity = BRUSHES[id].opacity; }
+    else if (this.app.tool === 'brush' || this.app.tool === 'paint') { s.size = BRUSHES[id].size; s.opacity = this.app.tool === 'paint' ? 1 : BRUSHES[id].opacity; }
     this.app.savePrefs();
     this.refreshPads();
     for (const [bid, c] of this.previews) c.classList.toggle('sel', bid === id);
@@ -571,10 +621,17 @@ export class UI {
       this.recentRow.append(s);
     }
   }
+  private colorTimer = 0;
   refreshColor() {
     if (!STUDIO) this.drop.innerHTML = I.iconDrop(this.app.color);
     this.refreshPads();
     if (this.colors.classList.contains('open')) this.drawSwatches();
+    if (STUDIO) {
+      // icons first; the brush samples once the colour has settled
+      tintAll(this.root, this.app.color);
+      clearTimeout(this.colorTimer);
+      this.colorTimer = window.setTimeout(() => { if (this.brushes.classList.contains('open')) this.fillOptions(); }, 250);
+    }
   }
 
   // ---------------------------------------------------------------- layers
@@ -610,13 +667,14 @@ export class UI {
       onTap(gal, go((x, a) => x.insertPhoto(a)));
       onTap(cam, go((x, a) => x.insertCamera(a)));
       photo.append(gal, cam);
+      // read from the right: new layer, text, note, table / PDF, picture, video, sound
       const items: [string, () => void][] = [
         [I.pic('blank'), () => { m.classList.remove('open'); this.addLayer(); }],
         [I.pic('text'), go((x, a) => x.insertText(a))],
-        [I.pic('camera'), () => { photo.classList.toggle('open'); }],
-        [I.pic('pdf'), go((x, a) => x.insertPdf(a))],
         [I.pic('note'), go((x, a) => x.insertNote(a))],
         [I.pic('table'), go((x, a) => x.insertTable(a))],
+        [I.pic('pdf'), go((x, a) => x.insertPdf(a))],
+        [I.pic('camera'), () => { photo.classList.toggle('open'); }],
         [I.pic('video'), go((x, a) => x.insertVideo(a))],
         [I.pic('audio'), go((x, a) => x.insertAudio(a))],
       ];
@@ -662,7 +720,7 @@ export class UI {
     this.llist.replaceChildren();
     for (let i = doc.layers.length - 1; i >= 0; i--) {
       const l = doc.layers[i];
-      const row = el('div', 'lrow' + (i === doc.active ? ' sel' : '') + (l.visible ? '' : ' hidden'));
+      const row = el('div', 'lrow' + (i === doc.active || this.app.floatHas(l) ? ' sel' : '') + (l.visible ? '' : ' hidden'));
       row.append(this.thumbFor(l));
       const badges = el('div', 'badges');
       if (!l.visible) badges.insertAdjacentHTML('beforeend', I.iconEye(false));
@@ -693,9 +751,10 @@ export class UI {
   }
   private rowEvents(row: HTMLElement, l: Layer) {
     const app = this.app, doc = app.doc;
-    let y0 = 0, dragging = false, id = -1, moved = false;
+    let y0 = 0, dragging = false, id = -1, moved = false, shift = false;
     row.addEventListener('pointerdown', (e) => {
       e.stopPropagation(); y0 = e.clientY; dragging = false; moved = false; id = e.pointerId;
+      shift = modifiers([e.pointerId]).shift;
       row.setPointerCapture(e.pointerId);
     });
     row.addEventListener('pointermove', (e) => {
@@ -708,8 +767,17 @@ export class UI {
       if (e.pointerId !== id) return;
       id = -1;
       if (!moved) {
-        app.commitFloat(); app.endResize();
+        app.endResize();
         const i = doc.indexOf(l);
+        if (STUDIO) {
+          // the chosen layer shows its frame; with a Shift finger on the glass it joins the selection
+          if ((shift || modifiers([e.pointerId]).shift) && app.float) { this.menuFor = null; app.startFloat(i, true); return; }
+          if (doc.active === i && app.floatHas(l)) this.menuFor = this.menuFor === l ? null : l;
+          else { this.menuFor = null; if (l.visible) app.startFloat(i); else { app.commitFloat(); doc.active = i; } }
+          this.refreshLayers();
+          return;
+        }
+        app.commitFloat();
         if (doc.active === i) this.menuFor = this.menuFor === l ? null : l;
         else { doc.active = i; this.menuFor = null; }
         this.refreshLayers();
@@ -768,6 +836,7 @@ export class UI {
     doc.emit('layers'); this.refreshLayers();
   }
   private duplicate(src: Layer) {
+    this.app.commitFloat();
     const doc = this.app.doc;
     const i = doc.indexOf(src);
     const l = doc.newLayer(i + 1);
@@ -782,6 +851,7 @@ export class UI {
     doc.emit('layers'); this.refreshLayers();
   }
   private deleteLayer(l: Layer) {
+    this.app.commitFloat();
     const doc = this.app.doc;
     const i = doc.indexOf(l);
     l.media?.el.pause();
