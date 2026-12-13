@@ -9,7 +9,7 @@ import { View, composite, FloatLayer } from './view';
 import { RGB, clamp, makeCanvas, ctx2d, Rect, isTouchDevice, hex, parseHex, rgbStr } from './util';
 import { P, boxCorners, isAffine, affineOf, drawQuad, inQuad } from './warp';
 import { modifiers, wasModifier, markModifier, heldIds } from './mods';
-import { ShapeKind, shapeBox, lineEnds, tracePath, isLine, linePoints } from './shapes';
+import { ShapeKind, shapeBox, lineEnds, tracePath, isLine, linePoints, lineDash } from './shapes';
 import { saveDoc, prefs } from './storage';
 import type { UI } from './ui';
 
@@ -454,7 +454,11 @@ export class App {
     g.globalAlpha = this.tools.ruler.opacity;
     g.fillStyle = g.strokeStyle = rgbStr(this.color);
     this.traceShape(g, S);
-    if (isLine(this.shape!)) { g.lineCap = 'round'; g.lineJoin = 'round'; g.lineWidth = this.lineWidth(); g.stroke(); } else g.fill();
+    if (isLine(this.shape!)) {
+      const w = this.lineWidth();
+      g.lineCap = this.shape === 'dashed' ? 'butt' : 'round'; g.lineJoin = 'round'; g.lineWidth = w;
+      g.setLineDash(lineDash(this.shape!, w)); g.stroke(); g.setLineDash([]);
+    } else g.fill();
     g.globalAlpha = 1;
   }
   private placeShape() {

@@ -116,7 +116,7 @@ export class LivePath {
     const ad = alpha(1.2, dt);
     this.dx += (vx - this.dx) * ad; this.dy += (vy - this.dy) * ad;
     const speed = Math.hypot(this.dx, this.dy) * 1000; // px/s
-    const minCut = lerp(14, 2.2, Math.pow(this.sm, 0.8)), beta = lerp(0.03, 0.007, this.sm);
+    const minCut = lerp(14, 4.5, Math.pow(this.sm, 0.8)), beta = lerp(0.03, 0.007, this.sm);
     const a = alpha(minCut + beta * speed, dt);
     const f = this.f;
     f.x += (q.x - f.x) * a; f.y += (q.y - f.y) * a;

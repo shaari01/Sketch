@@ -6,7 +6,7 @@ import { previewStroke, Tool, Painter, PenWalker } from './stroke';
 import { STUDIO } from './config';
 import { createMedia, renderMedia } from './media';
 import * as I from './icons';
-import { tintAll, tintedUrl } from './tint';
+import { tintAll, cupWithTool } from './tint';
 import { preloadRibbons, ribbonReady } from './ribbon';
 import { SHAPES, ShapeKind, isLine } from './shapes';
 import { modifiers } from './mods';
@@ -113,7 +113,6 @@ export class UI {
   // ---------------------------------------------------------------- Studio dock: easel, palette, tools cup
   private dock = el('div');
   private cup!: HTMLButtonElement;
-  private cupBadge = el('span', 'badge');
   private toolGrid = el('div', 'panel');
   private shapeGrid = el('div', 'shapegrid');
   private static readonly STUDIO_TOOLS: Tool[] = ['pen', 'brush', 'paint', 'knife', 'airbrush', 'sponge', 'smudge', 'eraser', 'cutter', 'ruler'];
@@ -126,14 +125,13 @@ export class UI {
     this.drop = btn(I.tpic('palette')); this.drop.id = 'drop'; this.drop.classList.add('palette');
     onTap(this.drop, () => this.togglePanel(this.colors, () => this.drawWheel()));
     this.cup = btn(I.pic('cup')); this.cup.id = 'cup';
-    this.cup.append(this.cupBadge);
     // one tap: the tools; two quick taps: put every tool down (the finger then moves the view and the layers)
     let last = 0;
     onTap(this.cup, () => {
       const now = performance.now();
       if (now - last < 380) { last = 0; this.app.putDown(); return; }
       last = now;
-      const open = this.toolGrid.classList.contains('open') || this.brushesOpen();
+      const open = this.toolGrid.classList.contains('open');
       this.app.commitFloat();
       this.closePanels();
       if (!open) this.toolGrid.classList.add('open');
@@ -161,6 +159,17 @@ export class UI {
       this.shapeBtns.set(k, b); (isLine(k as ShapeKind) ? lines : solids).append(b);
     }
     this.shapeGrid.append(lines, solids);
+  }
+  private cupKey = '';
+  /** With no tool in hand the cup holds all of them; otherwise it is empty but for the tool in hand, in its colour. */
+  private refreshCup() {
+    const app = this.app, im = this.cup?.querySelector('img');
+    if (!im) return;
+    const key = app.idle ? '' : app.tool + hex(app.color);
+    if (key === this.cupKey) return;
+    this.cupKey = key;
+    if (!key) { im.src = 'ui/cup.webp'; return; }
+    cupWithTool(app.tool, app.color).then((u) => { if (this.cupKey === key) im.src = u; });
   }
   /** A tool from the cup: it is taken at once, and its own list follows (the cutter needs none). */
   private chooseTool(t: Tool) {
@@ -260,14 +269,7 @@ export class UI {
     for (const [k, b] of this.shapeBtns) b.classList.toggle('on', k === app.shape);
     if (!app.shape && this.rulerMenu.classList.contains('open')) this.rulerMenu.classList.remove('open');
     if (STUDIO) {
-      // the cup carries a small picture of the tool in hand
-      const key = app.idle ? '' : app.tool;
-      if (this.cupBadge.dataset.t !== key) {
-        this.cupBadge.dataset.t = key;
-        this.cupBadge.innerHTML = key ? UI.toolPic(key as Tool) : '';
-        const im = this.cupBadge.querySelector<HTMLImageElement>('img[data-tint]');
-        if (im) tintedUrl(key, app.color).then((u) => { if (this.cupBadge.dataset.t === key) im.src = u; });
-      }
+      this.refreshCup();
       for (const t of UI.STUDIO_TOOLS) this.toolBtns[t].classList.toggle('on', !app.idle && t === app.tool);
     }
     this.refreshPads();
@@ -719,6 +721,7 @@ export class UI {
     }
   }
   private colorTimer = 0;
+  private cupTimer = 0;
   refreshColor() {
     if (!STUDIO) this.drop.innerHTML = I.iconDrop(this.app.color);
     this.refreshPads();
@@ -726,6 +729,7 @@ export class UI {
     if (STUDIO) {
       // icons first; the brush samples once the colour has settled
       tintAll(this.root, this.app.color);
+      clearTimeout(this.cupTimer); this.cupTimer = window.setTimeout(() => this.refreshCup(), 120);
       clearTimeout(this.colorTimer);
       this.colorTimer = window.setTimeout(() => { if (this.brushes.classList.contains('open')) this.fillOptions(); }, 250);
     }
@@ -781,6 +785,13 @@ export class UI {
     }
     m.querySelector('.subpick')?.classList.remove('open');
     m.classList.add('open');
+    if (STUDIO) {
+      // right next to the "+" that opened it: above it when there is room, else just under it
+      const r = this.plusBtn.getBoundingClientRect(), h = m.offsetHeight;
+      m.style.right = Math.max(8, innerWidth - r.right - 6) + 'px';
+      if (r.top - h - 8 > 8) { m.style.top = 'auto'; m.style.bottom = innerHeight - r.top + 6 + 'px'; }
+      else { m.style.bottom = 'auto'; m.style.top = r.bottom + 6 + 'px'; }
+    }
   }
   private thumbSize() {
     const d = this.app.doc, H = 54, W = clamp((d.w / d.h) * H, 30, 110);

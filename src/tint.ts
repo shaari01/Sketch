@@ -72,3 +72,37 @@ export function tintAll(root: ParentNode, col: RGB, now = false) {
     if (t === token) im.src = url;
   });
 }
+
+// ---------------------------------------------------------------- the tools cup with the tool in hand standing in it
+// cup-back.png is the whole cup, cup-front.png only its front wall; the tool goes between them, entering the opening.
+const CUP = { cx: 132.8, cy: 118.7, rx: 54.8, ry: 9.3 };
+/** How each painted tool stands in the cup: turn (degrees), drawn size, and how far its centre sits above the opening. */
+const STAND: Record<string, [number, number, number]> = {
+  pen: [150, 178, 6], brush: [150, 182, 8], paint: [150, 184, 8], knife: [150, 178, 6], airbrush: [150, 172, 4],
+  smudge: [150, 178, 6], cutter: [150, 166, 6], ruler: [150, 184, 8], eraser: [150, 150, 36], sponge: [12, 128, 50],
+};
+const imgs = new Map<string, Promise<HTMLImageElement>>();
+const img = (u: string) => { let p = imgs.get(u); if (!p) { p = load(u); if (!u.startsWith('data:')) imgs.set(u, p); } return p; };
+const cups = new Map<string, string>();
+export async function cupWithTool(tool: string, col: RGB): Promise<string> {
+  const tinted = tool in TINT_REF;
+  const key = tool + (tinted ? ':' + col.r + ',' + col.g + ',' + col.b : '');
+  const hit = cups.get(key); if (hit) return hit;
+  const [back, front, t] = await Promise.all([img('ui/cup-back.png'), img('ui/cup-front.png'), tinted ? tintedUrl(tool, col).then(img) : img(`ui/${tool}.webp`)]);
+  const S = 256, c = makeCanvas(S, S), g = ctx2d(c);
+  // the cup a little smaller and at the bottom, so the tool has room to stand up out of it
+  const k = 0.8; g.translate((S * (1 - k)) / 2, S * (1 - k)); g.scale(k, k);
+  g.drawImage(back, 0, 0, S, S);
+  const [rot, size, up] = STAND[tool] ?? [150, 190, -30];
+  g.save();
+  g.beginPath(); g.rect(0, 0, S, CUP.cy); g.ellipse(CUP.cx, CUP.cy, CUP.rx, CUP.ry, 0, 0, Math.PI * 2); g.clip();
+  g.translate(CUP.cx + 4, CUP.cy - up); g.rotate((rot * Math.PI) / 180);
+  g.shadowColor = 'rgba(0,0,0,.35)'; g.shadowBlur = 6; g.shadowOffsetY = 3;
+  g.drawImage(t, -size / 2, -size / 2, size, size);
+  g.restore();
+  g.drawImage(front, 0, 0, S, S);
+  const url = c.toDataURL('image/png');
+  if (cups.size > 40) cups.clear();
+  cups.set(key, url);
+  return url;
+}

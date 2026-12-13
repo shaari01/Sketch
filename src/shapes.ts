@@ -1,8 +1,8 @@
 // Ruler shapes drawn by dragging on the paper. Free: the shape stretches to the drag. One still finger (Shift):
 // regular and in proportion. Two still fingers (Shift+Alt): regular and drawn out from the centre.
-export type ShapeKind = 'line' | 'zigzag' | 'wave' | 'circle' | 'triangle' | 'square' | 'star' | 'hexagon';
-export const SHAPES: ShapeKind[] = ['line', 'zigzag', 'wave', 'circle', 'triangle', 'square', 'star', 'hexagon'];
-export const isLine = (k: ShapeKind) => k === 'line' || k === 'zigzag' || k === 'wave';
+export type ShapeKind = 'line' | 'dashed' | 'dotted' | 'zigzag' | 'wave' | 'circle' | 'triangle' | 'square' | 'star' | 'hexagon';
+export const SHAPES: ShapeKind[] = ['line', 'dashed', 'dotted', 'zigzag', 'wave', 'circle', 'triangle', 'square', 'star', 'hexagon'];
+export const isLine = (k: ShapeKind) => k === 'line' || k === 'dashed' || k === 'dotted' || k === 'zigzag' || k === 'wave';
 interface P { x: number; y: number }
 
 function raw(k: ShapeKind): P[] {
@@ -69,7 +69,7 @@ export function tracePath(g: CanvasRenderingContext2D, k: ShapeKind, box: { x: n
 /** Points of a straight, zigzag or wavy line from p to q, for a stroke w wide. */
 export function linePoints(k: ShapeKind, p: P, q: P, w: number): P[] {
   const dx = q.x - p.x, dy = q.y - p.y, L = Math.hypot(dx, dy);
-  if (k === 'line' || L < 1) return [p, q];
+  if (k === 'line' || k === 'dashed' || k === 'dotted' || L < 1) return [p, q];
   const ux = dx / L, uy = dy / L, nx = -uy, ny = ux;
   const amp = Math.max(w * 2.5, L * 0.045), half = amp * 1.15;
   const n = Math.max(2, Math.round(L / half));
@@ -87,4 +87,9 @@ export function linePoints(k: ShapeKind, p: P, q: P, w: number): P[] {
     }
   }
   return out;
+}
+
+/** Dash pattern for a line w wide: dashes, round dots, or none. */
+export function lineDash(k: ShapeKind, w: number): number[] {
+  return k === 'dashed' ? [w * 3.2, w * 2.4] : k === 'dotted' ? [0.001, w * 2.2] : [];
 }

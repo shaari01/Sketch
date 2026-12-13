@@ -45,6 +45,8 @@ export function makeSampler(c: HTMLCanvasElement): Sampler {
 /** The paint tool lays opaque paint; only the opacity knob makes it see-through. */
 export const opaque = (b: Brush): Brush => ({ ...b, flow: 1, pOpacity: 0, opacityJitter: 0 });
 
+const grainPats = new WeakMap<HTMLCanvasElement, CanvasPattern>();
+const grainM = new DOMMatrix();
 export class Painter {
   dirty: Rect = emptyRect();
   private rand = rng(12345);
@@ -109,14 +111,22 @@ export class Painter {
       sctx.clearRect(0, 0, S, S);
       sctx.globalAlpha = 1;
       sctx.setTransform(cos * sx, sin * sx, -sin * sy, cos * sy, x - ox, y - oy);
-      sctx.drawImage(tip, -res / 2, -res / 2);
+      if (b.wet === 0) sctx.drawImage(tinted(tip, (this.o.soft ? 's' : '') + b.tip.seed + ':' + res, color), -res / 2, -res / 2);
+      else {
+        sctx.drawImage(tip, -res / 2, -res / 2);
+        sctx.setTransform(1, 0, 0, 1, 0, 0);
+        sctx.globalCompositeOperation = 'source-in';
+        sctx.fillStyle = color; sctx.fillRect(0, 0, S, S);
+      }
       sctx.setTransform(1, 0, 0, 1, 0, 0);
-      sctx.globalCompositeOperation = 'source-in';
-      sctx.fillStyle = color; sctx.fillRect(0, 0, S, S);
       if (b.grain) {
         const level = b.grain.depth * (1 - this.lastP * b.grain.pressure * 0.7);
-        const pat = sctx.createPattern(getGrain(b.grain.tex, level), 'repeat')!;
-        pat.setTransform(new DOMMatrix().translateSelf(-ox, -oy).scaleSelf(b.grain.scale));
+        // one pattern per grain level, made once: making it per dab copied the whole texture every time
+        const gc = getGrain(b.grain.tex, level);
+        let pat = grainPats.get(gc);
+        if (!pat) { pat = sctx.createPattern(gc, 'repeat')!; grainPats.set(gc, pat); }
+        grainM.a = grainM.d = b.grain.scale; grainM.e = -ox; grainM.f = -oy;
+        pat.setTransform(grainM);
         sctx.globalCompositeOperation = 'destination-in';
         sctx.fillStyle = pat; sctx.fillRect(0, 0, S, S);
       }
@@ -209,13 +219,24 @@ export class DabWalker {
   private walkPoint(p: Pt, taper: number) {
     const s = this.sizeAt(p, taper);
     this.paint(p, s);
-    this.toNext = Math.max(0.35, this.brush.spacing * s);
+    this.toNext = this.stepFor(s);
+  }
+  private boost = 1;
+  /**
+   * Distance to the next dab. Thin lines used to lay a dab every third of a pixel; they now go at least a fifth of
+   * their width apart, and each dab is made a little stronger so the line keeps the same depth of tone.
+   */
+  private stepFor(s: number) {
+    const natural = Math.max(0.35, this.brush.spacing * s), step = Math.max(natural, s * 0.22);
+    this.boost = step / natural;
+    return step;
   }
 
   private paint(p: Pt, s: number) {
     const b = this.brush;
     const pc = clamp(p.p);
     let a = this.flow * lerp(1, pc, b.pOpacity) * (1 - p.tilt * b.tiltOpacity * 0.8);
+    if (this.boost > 1.001) a = 1 - Math.pow(1 - clamp(a, 0, 0.999), this.boost);
     this.painter.lastP = pc;
     this.painter.dab(p.x, p.y, s, a, this.dir, p.az);
   }
@@ -236,7 +257,7 @@ export class DabWalker {
       this.dist += this.toNext;
       const s = this.sizeAt(q, taper);
       this.paint(q, s);
-      this.toNext = Math.max(0.35, this.brush.spacing * s);
+      this.toNext = this.stepFor(s);
     }
     const rest = L - used;
     this.toNext -= rest; this.dist += rest;
