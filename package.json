@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -p . && vite build && vite build --mode studio",
+    "build": "tsc -p . && vite build",
     "dev:studio": "vite --mode studio",
     "preview": "vite preview"
   },
