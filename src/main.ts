@@ -28,6 +28,18 @@ function isBlank(doc: Doc) {
   return true;
 }
 
+// A picture that fails to arrive (a weak connection, or the app caught mid-update) is asked for again,
+// straight from the network, a few times before giving up.
+addEventListener('error', (e) => {
+  const im = e.target;
+  if (!(im instanceof HTMLImageElement) || !im.src || im.src.startsWith('data:')) return;
+  const n = +(im.dataset.retry || 0);
+  if (n >= 5) return;
+  im.dataset.retry = String(n + 1);
+  const base = im.src.replace(/[?&]r=\d+$/, '');
+  setTimeout(() => { im.src = base + (base.includes('?') ? '&' : '?') + 'r=' + (n + 1); }, 500 * (n + 1));
+}, true);
+
 async function start() {
   if (STUDIO) document.documentElement.classList.add('studio');
   let doc = await loadDoc();

@@ -70,7 +70,8 @@ export class UI {
     this.loupeEl.id = 'loupe'; this.loupeEl.innerHTML = '<div></div><div></div>';
     this.root.append(this.num, this.preview, this.toastEl, this.loupeEl, this.dim);
     this.refreshTools(); this.refreshColor(); this.refreshPads();
-    if (STUDIO) preloadRibbons();
+    // the knife marks are fetched once the app is up, so they do not compete with the first screen
+    if (STUDIO) setTimeout(() => { if ('requestIdleCallback' in window) (window as any).requestIdleCallback(() => preloadRibbons()); else preloadRibbons(); }, 2500);
   }
   brushesOpen() { return this.brushes.classList.contains('open'); }
   layersOpen() { return this.layers.classList.contains('open'); }
@@ -169,7 +170,7 @@ export class UI {
     if (key === this.cupKey) return;
     this.cupKey = key;
     if (!key) { im.src = 'ui/cup.webp'; return; }
-    cupWithTool(app.tool, app.color).then((u) => { if (this.cupKey === key) im.src = u; });
+    cupWithTool(app.tool, app.color).then((u) => { if (this.cupKey === key) im.src = u; }, () => { this.cupKey = ''; setTimeout(() => this.refreshCup(), 1500); });
   }
   /** A tool from the cup: it is taken at once, and its own list follows (the cutter needs none). */
   private chooseTool(t: Tool) {

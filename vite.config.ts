@@ -24,7 +24,7 @@ export default defineConfig(({ mode }) => {
       VitePWA({
         registerType: 'autoUpdate',
         injectRegister: 'auto',
-        includeAssets: ['favicon.ico', 'icons/*.png', ...(studio ? ['ui/*.webp'] : [])],
+        includeAssets: ['favicon.ico'],
         manifest: {
           id: studio ? './studio' : './',
           name: title,
@@ -49,7 +49,8 @@ export default defineConfig(({ mode }) => {
         workbox: {
           globPatterns: studio ? ['**/*.{js,mjs,css,html,png,ico,svg,webmanifest,woff2,webp}'] : ['**/*.{js,css,html,png,ico,svg,webmanifest}'],
           // Sketch's service worker must not answer for the Studio app that lives under it
-          globIgnores: studio ? [] : ['studio/**'],
+          // the home-screen icons are not needed offline: leaving them out makes each update lighter
+          globIgnores: studio ? ['icons/**'] : ['studio/**', 'icons/**'],
           navigateFallbackDenylist: studio ? [] : [/\/studio\//],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           navigateFallback: 'index.html',

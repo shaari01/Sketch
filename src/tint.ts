@@ -25,7 +25,7 @@ function source(name: string) {
       const md = g.getImageData(0, 0, w, h).data, mask = new Uint8ClampedArray(w * h);
       for (let i = 0; i < w * h; i++) mask[i] = md[i * 4];
       return { base, mask, w, h };
-    }).catch(() => null);
+    }).catch(() => { srcs.delete(name); return null; }); // try again next time
     srcs.set(name, p);
   }
   return p;
@@ -61,16 +61,20 @@ export async function tintedUrl(name: string, col: RGB): Promise<string> {
 
 let token = 0;
 /** Recolour every <img data-tint="name"> under root; later calls win over slower earlier ones. */
-let timer = 0;
+let timer = 0, tries = 0;
 export function tintAll(root: ParentNode, col: RGB, now = false) {
   // a colour dragged across the wheel or the eyedropper changes many times a second: recolour once it rests
   clearTimeout(timer);
   if (!now) { timer = window.setTimeout(() => tintAll(root, col, true), 90); return; }
   const t = ++token;
-  root.querySelectorAll<HTMLImageElement>('img[data-tint]').forEach(async (im) => {
+  let missed = false;
+  const all = [...root.querySelectorAll<HTMLImageElement>('img[data-tint]')].map(async (im) => {
     const url = await tintedUrl(im.dataset.tint!, col);
+    if (!url.startsWith('data:')) missed = true;
     if (t === token) im.src = url;
   });
+  // a picture that did not arrive is coloured once it does
+  Promise.all(all).then(() => { if (missed && t === token && tries++ < 6) setTimeout(() => { if (t === token) tintAll(root, col, true); }, 1500); });
 }
 
 // ---------------------------------------------------------------- the tools cup with the tool in hand standing in it
@@ -82,7 +86,11 @@ const STAND: Record<string, [number, number, number]> = {
   smudge: [150, 178, 6], cutter: [150, 166, 6], ruler: [150, 184, 8], eraser: [150, 150, 36], sponge: [12, 128, 50],
 };
 const imgs = new Map<string, Promise<HTMLImageElement>>();
-const img = (u: string) => { let p = imgs.get(u); if (!p) { p = load(u); if (!u.startsWith('data:')) imgs.set(u, p); } return p; };
+const img = (u: string) => {
+  let p = imgs.get(u);
+  if (!p) { p = load(u); if (!u.startsWith('data:')) { imgs.set(u, p); p.catch(() => imgs.delete(u)); } }
+  return p;
+};
 const cups = new Map<string, string>();
 export async function cupWithTool(tool: string, col: RGB): Promise<string> {
   const tinted = tool in TINT_REF;
