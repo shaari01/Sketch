@@ -2,6 +2,7 @@
 // Everything is generated in code — no bitmap assets.
 import { rng, makeCanvas, ctx2d, clamp } from './util';
 import { TileNoise, fbm, octaves, cellular } from './noise';
+import { STUDIO } from './config';
 
 export type Blend = 'source-over' | 'multiply' | 'lighter' | 'screen';
 export type AngleMode = 'fixed' | 'dir' | 'rand' | 'azimuth';
@@ -12,6 +13,7 @@ export interface GrainSpec { tex: string; scale: number; depth: number; pressure
 export interface Brush {
   id: number;
   group: number;
+  sg?: number;           // Studio's family for the brush (Sketch keeps `group`)
   tip: TipSpec;
   size: number;          // default diameter in document px
   opacity: number;       // default stroke opacity
@@ -258,6 +260,18 @@ const TIPS: Record<string, TipGen> = {
     }
   }),
 
+  // a bird in flight, seen from the side: body, head, beak, tail and one raised wing
+  bird: (res, p, r) => withCanvas(res, (g, s) => {
+    const k = 0.85 + r() * 0.3, c = s / 2;
+    g.save(); g.translate(c, c); g.rotate((+(p.tilt ?? 0) * Math.PI) / 180); g.scale(k, k);
+    g.beginPath(); g.ellipse(0, 0, s * 0.27, s * 0.12, -0.12, 0, Math.PI * 2); g.fill();
+    g.beginPath(); g.arc(s * 0.24, -s * 0.1, s * 0.09, 0, Math.PI * 2); g.fill();
+    g.beginPath(); g.moveTo(s * 0.31, -s * 0.12); g.lineTo(s * 0.4, -s * 0.09); g.lineTo(s * 0.31, -s * 0.06); g.fill();
+    g.beginPath(); g.moveTo(-s * 0.22, 0); g.lineTo(-s * 0.45, -s * 0.1); g.lineTo(-s * 0.42, s * 0.04); g.lineTo(-s * 0.46, s * 0.1); g.lineTo(-s * 0.22, s * 0.06); g.fill();
+    g.beginPath(); g.moveTo(-s * 0.02, -s * 0.03); g.quadraticCurveTo(s * 0.02, -s * 0.3, s * 0.14, -s * 0.36); g.quadraticCurveTo(s * 0.06, -s * 0.2, s * 0.14, -s * 0.02); g.fill();
+    g.restore();
+  }),
+
   grass: (res, p, r) => withCanvas(res, (g, s) => {
     const n = +(p.n ?? 9);
     for (let i = 0; i < n; i++) {
@@ -447,10 +461,10 @@ const G = (tex: string, depth: number, scale = 1, pressure = 0.5): GrainSpec => 
 export const BRUSHES: Brush[] = [];
 let seedCounter = 100;
 function add(group: number, tip: TipSpec, o: Partial<Brush>) {
-  BRUSHES.push({ ...D, ...o, tip: { seed: seedCounter++, ...tip }, id: BRUSHES.length, group });
+  BRUSHES.push({ ...D, ...o, tip: { seed: seedCounter++, ...tip }, id: BRUSHES.length, group, sg: group });
 }
 
-// 0 · Graphite & charcoal (HB → 8B, charcoal, conté)
+// 0 · Graphite (HB → 8B, conté); charcoal moves to group 10 below
 const PENCIL: Partial<Brush> = { spacing: 0.12, pSize: 0.3, pOpacity: 0.85, tiltSize: 3, tiltOpacity: 0.5, taperStart: 0.3, taperEnd: 0.3, minSize: 0.5 };
 [[3, 0.55, 0.62], [4, 0.7, 0.55], [5, 0.8, 0.47], [6, 0.9, 0.4], [8, 1, 0.33]].forEach(([s, o, d]) =>
   add(0, { shape: 'round', hard: 0.75 }, { ...PENCIL, size: s, opacity: o, grain: G('paper', d, 0.6, 0.6) }));
@@ -605,12 +619,27 @@ add(9, { shape: 'square', w: 0.6 }, { ...FX, size: 14, flow: 1, spacing: 1, angl
 add(9, { shape: 'cloud' }, { ...FX, size: 100, flow: 0.12, angleMode: 'rand', scatter: 0.3, sizeJitter: 0.4 });
 add(9, { shape: 'sparkle' }, { ...FX, size: 16, flow: 0.9, spacing: 0.9, scatter: 2, sizeJitter: 0.8, count: 2, blend: 'lighter', angleMode: 'rand' });
 
+// Stamps for the sponge: leaves, grass, flowers and pines move from nature to the sponge's own list
+BRUSHES.forEach((b) => { if (b.group === 7 && ['leaf', 'grass', 'flower', 'pine'].includes(b.tip.shape)) b.sg = 6; });
+// Charcoal has its own list: the charcoal grains and the charcoal chisel leave the graphite pencils
+BRUSHES.forEach((b) => { if (b.group === 0 && b.grain?.tex === 'charcoal') b.sg = 10; });
+// Appended at the end so the ids of the brushes above stay as they were
+add(6, { shape: 'bird' }, { ...TEX, size: 46, spacing: 0.7, angleMode: 'rand', scatter: 0.9, sizeJitter: 0.25 });
+add(6, { shape: 'bird', tilt: 180 }, { ...TEX, size: 36, spacing: 0.9, angleMode: 'rand', scatter: 1.2, sizeJitter: 0.3 });
+add(6, { shape: 'star', n: 5, inner: 0.45 }, { ...TEX, size: 26, spacing: 0.8, angleMode: 'rand', scatter: 0.8, sizeJitter: 0.3 });
+add(6, { shape: 'star', n: 4, inner: 0.5 }, { ...TEX, size: 20, spacing: 1, angleMode: 'rand', scatter: 1, sizeJitter: 0.4 });
+add(6, { shape: 'leaf', n: 1 }, { ...TEX, size: 28, spacing: 0.9, angleMode: 'rand', scatter: 0.8, sizeJitter: 0.3 });
+add(6, { shape: 'flower' }, { ...TEX, size: 30, spacing: 0.9, angleMode: 'rand', scatter: 0.9, sizeJitter: 0.3 });
 export const GROUP_COUNT = 10;
-export const brushesIn = (g: number) => BRUSHES.filter((b) => b.group === g);
+/** The family a brush belongs to in the app in use: Studio's own split, or Sketch's original groups. */
+export const fam = (b: Brush) => (STUDIO ? b.sg ?? b.group : b.group);
+export const brushesIn = (g: number) => BRUSHES.filter((b) => fam(b) === g);
 /** Each tool keeps the brush families that belong to it (all of them for the eraser and the stump). */
+// Each tool keeps its own families. The pen has no brushes: its width and nib are set by the knobs and presets.
+// The geometric lines and shapes live under the ruler, so the technical group (8) stays with the eraser and stump only.
 export const TOOL_GROUPS: Record<string, number[]> = {
-  brush: [0, 4, 8], pen: [1], paint: [2, 3, 7], airbrush: [5, 9], sponge: [6],
-  smudge: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], eraser: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+  brush: [0], pastel: [4], charcoal: [10], pen: [], paint: [2, 3, 7], airbrush: [5, 9], sponge: [6],
+  smudge: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10], eraser: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
 };
 
 // ---------------------------------------------------------------- palette knives (Studio)

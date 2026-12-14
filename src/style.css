@@ -295,8 +295,8 @@ canvas.penprev { width: 100%; height: 76px; border-radius: 12px; background: rgb
 @keyframes rise { from { opacity: 0; transform: translateY(14px) scale(.97); } }
 .studio .panel.open { animation: rise .18s cubic-bezier(.2,1.2,.4,1); }
 #toolgrid { padding: 8px; }
-#toolgrid.open { display: grid; grid-template-columns: repeat(5, auto); gap: 2px; direction: rtl; }
-#toolgrid .ib { --btn: min(62px, calc((100vw - 60px) / 5)); --ico: calc(var(--btn) * .92); }
+#toolgrid.open { display: grid; grid-template-columns: repeat(6, auto); gap: 2px; direction: rtl; }
+#toolgrid .ib { --btn: min(52px, calc((100vw - 60px) / 6)); --ico: calc(var(--btn) * .92); }
 .shapegrid { display: flex; flex-direction: column; gap: 6px; padding: 2px; }
 .shaperow { display: flex; flex-direction: row-reverse; justify-content: flex-start; gap: 2px; }
 .shaperow + .shaperow { border-top: 1px solid rgba(255,255,255,.08); padding-top: 6px; }
@@ -312,3 +312,13 @@ canvas.penprev { width: 100%; height: 76px; border-radius: 12px; background: rgb
 .studio #brushes { overflow: hidden; }
 .studio #brushes .klist { flex: 1 1 auto; min-height: 0; max-height: none; }
 .studio #brushes .penopts { flex: none; }
+
+/* Studio brush list: as wide as the layers list, never more than half the screen high */
+.studio #brushes { width: 206px; height: auto; max-height: min(50vh, calc(100dvh - var(--sat) - var(--sab) - var(--dockh) - 26px)); overflow: hidden; }
+.studio #brushes[data-tool="ruler"] { width: 226px; }
+.studio #brushes[data-tool="knife"] .klist { flex: 1; min-height: 0; max-height: none; overflow-y: auto; }
+.studio #brushes .presets .ib { --btn: 52px; --ico: 42px; }
+.studio #brushes .bbody { min-height: 0; }
+.shapegrid .ib { --btn: 40px; --ico: 34px; }
+.shaperow { gap: 4px; }
+.shaperow + .shaperow { padding-top: 4px; }

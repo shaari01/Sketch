@@ -4,7 +4,10 @@ import { RGB, makeCanvas, ctx2d } from './util';
 
 export const TINT_REF: Record<string, number> = {
   pen: 0.325, brush: 0.221, paint: 0.451, knife: 0.398, smudge: 0.388, eraser: 0.984, palette: 0.406,
-  airbrush: 0.682, sponge: 0.431,
+  airbrush: 0.682, sponge: 0.431, pastel: 0.487,
+  // the basic shapes and lines: grey, tinted in the colour in hand
+  'sh-circle': 0.538, 'sh-dashed': 0.504, 'sh-dotted': 0.479, 'sh-hexagon': 0.535, 'sh-line': 0.525,
+  'sh-square': 0.533, 'sh-star': 0.534, 'sh-triangle': 0.527, 'sh-wave': 0.449, 'sh-zigzag': 0.453,
 };
 
 interface Src { base: ImageData; mask: Uint8ClampedArray; w: number; h: number }
@@ -84,6 +87,7 @@ const CUP = { cx: 132.8, cy: 118.7, rx: 54.8, ry: 9.3 };
 const STAND: Record<string, [number, number, number]> = {
   pen: [150, 178, 6], brush: [150, 182, 8], paint: [150, 184, 8], knife: [150, 178, 6], airbrush: [150, 172, 4],
   smudge: [150, 178, 6], cutter: [150, 166, 6], ruler: [150, 184, 8], eraser: [150, 150, 36], sponge: [12, 128, 50],
+  pastel: [150, 178, 6], charcoal: [150, 178, 6],
 };
 const imgs = new Map<string, Promise<HTMLImageElement>>();
 const img = (u: string) => {

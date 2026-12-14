@@ -1,6 +1,7 @@
 // Application controller: state, rendering loop, canvas input and gestures.
 import { Doc, Layer, History, snap, replaceLayerPixels, Cmd } from './doc';
-import { BRUSHES, KNIVES, PEN_BRUSH, PEN_PRESETS, PenOpts, TOOL_GROUPS } from './brushes';
+import { BRUSHES, KNIVES, PEN_BRUSH, PEN_PRESETS, PenOpts, TOOL_GROUPS, fam } from './brushes';
+const CHARCOAL: RGB = { r: 18, g: 18, b: 20 };
 import { STUDIO } from './config';
 import { cutLayer } from './cutter';
 import { renderMedia, playing, hitMedia, mediaCorners } from './media';
@@ -70,10 +71,13 @@ export class App {
     this.canvas = document.getElementById('view') as HTMLCanvasElement;
     this.g = this.canvas.getContext('2d', { alpha: false, desynchronized: true }) as CanvasRenderingContext2D;
     this.engine = new StrokeEngine(doc, this.history);
-    const def = (g: number, i: number) => BRUSHES.filter((b) => b.group === g)[i].id;
+    // a family that this app does not have (charcoal in Sketch) falls back to the first brush
+    const def = (g: number, i: number) => (BRUSHES.filter((b) => fam(b) === g)[i] ?? BRUSHES[0]).id;
     const defaults: Record<Tool, ToolSet> = {
       pen: { brush: -1, size: 14, opacity: 1, smooth: 0.66 },
-      brush: { brush: def(1, 6), size: 10, opacity: 1, smooth: 0.62 },
+      brush: { brush: STUDIO ? def(0, 0) : def(1, 6), size: 10, opacity: 1, smooth: 0.62 },
+      pastel: { brush: def(4, 0), size: 22, opacity: 0.95, smooth: 0.5 },
+      charcoal: { brush: def(10, 0), size: 18, opacity: 1, smooth: 0.5 },
       paint: { brush: def(2, 0), size: 44, opacity: 1, smooth: 0.6 },
       knife: { brush: 0, size: 36, opacity: 1, smooth: 0.58 },
       smudge: { brush: def(5, 0), size: 50, opacity: 0.75, smooth: 0.55 },
@@ -88,10 +92,10 @@ export class App {
     for (const t of Object.keys(defaults) as Tool[]) this.tools[t] = { ...defaults[t], ...(saved[t] ?? {}) };
     const legacy = prefs.load<number | null>('stab', null); // single smoothing setting of earlier versions
     if (legacy !== null && saved.brush && saved.brush.smooth === undefined) this.tools.brush.smooth = 0.5 + legacy * 0.3;
-    for (const t of ['brush', 'paint', 'eraser', 'smudge', 'airbrush', 'sponge'] as Tool[]) {
+    for (const t of ['brush', 'pastel', 'charcoal', 'paint', 'eraser', 'smudge', 'airbrush', 'sponge'] as Tool[]) {
       const b = BRUSHES[this.tools[t].brush];
       // each tool keeps only its own brush families
-      if (!b || (STUDIO && !TOOL_GROUPS[t].includes(b.group))) this.tools[t].brush = defaults[t].brush;
+      if (!b || (STUDIO && !TOOL_GROUPS[t].includes(fam(b)))) this.tools[t].brush = defaults[t].brush;
     }
     if (!KNIVES[this.tools.knife.brush]) this.tools.knife.brush = 0;
     // paint is laid opaque now: earlier versions kept it slightly see-through
@@ -114,10 +118,12 @@ export class App {
   get set() { return this.tools[this.tool]; }
   get brush() {
     if (this.tool === 'knife') return KNIVES[this.set.brush] ?? KNIVES[0];
-    if (this.tool === 'pen') { const b = BRUSHES[this.set.brush]; return b && b.group === 1 ? b : PEN_BRUSH; }
+    if (this.tool === 'pen') return PEN_BRUSH; // the pen has no brushes: its width and nib are the settings
     if (this.tool === 'cutter' || this.tool === 'ruler') return PEN_BRUSH;
     return BRUSHES[this.set.brush];
   }
+  /** Charcoal is always black, whatever colour is in hand. */
+  inkColor(): RGB { return this.tool === 'charcoal' ? CHARCOAL : this.color; }
   savePrefs() {
     prefs.save('tools', this.tools); prefs.save('color', hex(this.color));
     prefs.save('recent', this.recent); prefs.save('pen', this.pen);
@@ -596,7 +602,7 @@ export class App {
     if (!l) { pr.mode = 'inert'; return false; }
     this.ui.closePanels();
     const set = this.set;
-    this.engine.begin(l, this.tool, this.brush, { size: set.size, opacity: set.opacity, smooth: set.smooth, pen: this.pen }, this.color, this.view.s, pr.type === 'pen');
+    this.engine.begin(l, this.tool, this.brush, { size: set.size, opacity: set.opacity, smooth: set.smooth, pen: this.pen }, this.inkColor(), this.view.s, pr.type === 'pen');
     pr.mode = 'draw';
     for (const q of pr.buf) this.engine.add(q);
     pr.buf = [];

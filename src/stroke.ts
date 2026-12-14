@@ -5,7 +5,7 @@ import { RibbonWalker, ribbonTex, ribbonPreview } from './ribbon';
 import { Doc, Layer, History, pixelCmd } from './doc';
 import { RGB, rgbStr, clamp, lerp, makeCanvas, ctx2d, Rect, emptyRect, rectUnionPt, clipRect, rectUnion, rgbToHsv, hsvToRgb, rng } from './util';
 
-export type Tool = 'pen' | 'brush' | 'paint' | 'knife' | 'airbrush' | 'sponge' | 'smudge' | 'eraser' | 'cutter' | 'ruler';
+export type Tool = 'pen' | 'brush' | 'paint' | 'knife' | 'airbrush' | 'sponge' | 'pastel' | 'charcoal' | 'smudge' | 'eraser' | 'cutter' | 'ruler';
 
 export interface InPt { x: number; y: number; p: number; tilt: number; az: number; t: number }
 type Pt = SPt;

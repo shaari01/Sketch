@@ -1,7 +1,7 @@
 // Text-free interface: tool column, colour drop, size/opacity pads and glass panels.
 import type { App } from './app';
 import { Layer, Cmd } from './doc';
-import { BRUSHES, GROUP_COUNT, brushesIn, KNIVES, PEN_PRESETS, PEN_BRUSH, TOOL_GROUPS } from './brushes';
+import { BRUSHES, KNIVES, PEN_PRESETS, PEN_BRUSH, TOOL_GROUPS, GROUP_COUNT, fam } from './brushes';
 import { previewStroke, Tool, Painter, PenWalker } from './stroke';
 import { STUDIO } from './config';
 import { createMedia, renderMedia } from './media';
@@ -51,7 +51,6 @@ export class UI {
   private toastEl = el('div');
   private loupeEl = el('div');
   private dim = el('div', 'num');
-  private group = 0;
   private hsv: HSV;
   private base: RGB;
   private menuFor: Layer | 'bg' | null = null;
@@ -116,8 +115,9 @@ export class UI {
   private cup!: HTMLButtonElement;
   private toolGrid = el('div', 'panel');
   private shapeGrid = el('div', 'shapegrid');
-  private static readonly STUDIO_TOOLS: Tool[] = ['pen', 'brush', 'paint', 'knife', 'airbrush', 'sponge', 'smudge', 'eraser', 'cutter', 'ruler'];
-  private static toolPic(t: Tool) { return t === 'cutter' || t === 'ruler' ? I.pic(t) : I.tpic(t); }
+  private static readonly STUDIO_TOOLS: Tool[] = ['pen', 'brush', 'paint', 'knife', 'airbrush', 'sponge', 'pastel', 'charcoal', 'smudge', 'eraser', 'cutter', 'ruler'];
+  /** Painted icons that take the colour in hand; the cutter, the ruler and the charcoal (always black) keep their own. */
+  private static toolPic(t: Tool) { return t === 'cutter' || t === 'ruler' || t === 'charcoal' ? I.pic(t) : I.tpic(t); }
   private buildDock() {
     const d = this.dock; d.id = 'dock';
     // read from the right: the easel (layers), the palette (colours), the tools cup
@@ -135,7 +135,7 @@ export class UI {
       const open = this.toolGrid.classList.contains('open');
       this.app.commitFloat();
       this.closePanels();
-      if (!open) this.toolGrid.classList.add('open');
+      if (!open) { tintAll(this.toolGrid, this.app.color, true); this.toolGrid.classList.add('open'); }
       this.cup.classList.toggle('on', !open);
     });
     d.append(this.cup, this.drop, this.layersBtn);
@@ -155,7 +155,7 @@ export class UI {
     // lines on top (straight, zigzag, wave), the solid shapes under them
     const lines = el('div', 'shaperow'), solids = el('div', 'shaperow');
     for (const k of SHAPES) {
-      const b = btn(I.pic('sh-' + k));
+      const b = btn(I.tpic('sh-' + k));
       onTap(b, () => { this.app.armShape(k as ShapeKind); this.closePanels(); });
       this.shapeBtns.set(k, b); (isLine(k as ShapeKind) ? lines : solids).append(b);
     }
@@ -406,7 +406,6 @@ export class UI {
   }
 
   // ---------------------------------------------------------------- brush library
-  private groupBtns: HTMLButtonElement[] = [];
   private blist = el('div', 'blist');
   private previews = new Map<number, HTMLCanvasElement>();
   private knob = el('div', 'knob');
@@ -432,40 +431,40 @@ export class UI {
     track.addEventListener('pointermove', (e) => { if (track.hasPointerCapture(e.pointerId)) setStab(e); });
     track.addEventListener('pointerup', () => this.app.savePrefs());
 
-    const body = this.bbody;
-    const groups = el('div', 'groups');
-    for (let g = 0; g < GROUP_COUNT; g++) {
-      const gb = btn(I.iconGroup(g));
-      onTap(gb, () => this.showGroup(g));
-      this.groupBtns.push(gb); groups.append(gb);
+    if (STUDIO) {
+      // one list for the tool in hand: no side column of families
+      this.bbody.append(this.blist);
+    } else {
+      // Sketch keeps its column of brush families
+      const groups = el('div', 'groups');
+      for (let g = 0; g < GROUP_COUNT; g++) {
+        const gb = btn(I.iconGroup(g));
+        onTap(gb, () => this.showList(g));
+        this.groupBtns.push(gb); groups.append(gb);
+      }
+      this.bbody.append(groups, this.blist);
     }
-    body.append(groups, this.blist);
     this.stabEl = stab;
-    b.append(stab, this.penBox, body, this.klist, this.shapeGrid);
+    b.append(stab, this.penBox, this.bbody, this.klist, this.shapeGrid);
     b.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.root.append(b);
   }
-  /** Fill the options panel for the tool in hand: each tool shows only its own kind of marks. */
+  /** Fill the options panel for the tool in hand: each tool shows only its own marks, in one list. */
   private fillOptions() {
     const t = this.app.tool;
     this.knob.style.left = this.app.set.smooth * 100 + '%';
     this.brushes.dataset.tool = t;
-    const groups = STUDIO ? TOOL_GROUPS[t] : (t === 'brush' || t === 'smudge' || t === 'eraser' ? [...Array(GROUP_COUNT).keys()] : undefined);
-    const lists = !!groups && (STUDIO || t !== 'pen');
+    const lists = STUDIO ? (TOOL_GROUPS[t] ?? []).length > 0 : t === 'brush' || t === 'smudge' || t === 'eraser';
     this.bbody.style.display = lists ? '' : 'none';
     this.klist.style.display = t === 'knife' ? '' : 'none';
     this.penBox.style.display = t === 'pen' ? '' : 'none';
     this.shapeGrid.style.display = t === 'ruler' ? '' : 'none';
     this.stabEl.style.display = t === 'ruler' ? 'none' : '';
-    if (lists && groups) {
-      this.groupBtns.forEach((b, i) => (b.style.display = groups.includes(i) ? '' : 'none'));
-      (this.groupBtns[0].parentElement as HTMLElement).style.display = groups.length > 1 ? '' : 'none';
-      const cur = BRUSHES[this.app.set.brush]?.group ?? -1;
-      this.showGroup(groups.includes(cur) ? cur : groups.includes(this.group) ? this.group : groups[0]);
-    }
+    if (lists) this.showList(STUDIO ? -1 : BRUSHES[this.app.set.brush]?.group ?? 0);
     if (t === 'knife') this.showKnives();
     if (t === 'pen') this.showPen();
     if (t === 'ruler') for (const [k, b] of this.shapeBtns) b.classList.toggle('on', k === this.app.shape);
+    tintAll(this.brushes, this.app.color, true);
   }
   /** Studio: once a mark is chosen the list steps aside and the paper is free. */
   private picked() { if (STUDIO) this.closePanels(true); }
@@ -577,17 +576,21 @@ export class UI {
   }
   private renderToken = 0;
   private previewKey = '';
-  private showGroup(g: number) {
-    this.group = g;
-    // previews wear the colour in hand and the tool's way of laying it
-    const key = (STUDIO ? hex(this.app.color) : '') + (this.app.tool === 'paint' ? 's' : '');
+  private groupBtns: HTMLButtonElement[] = [];
+  /** The brushes of the tool in hand: Studio shows one list, Sketch the family g from its column. */
+  private showList(g = -1) {
+    const t = this.app.tool;
+    const groups = STUDIO ? TOOL_GROUPS[t] ?? [] : [g < 0 ? 0 : g];
+    this.groupBtns.forEach((b, i) => b.classList.toggle('on', !STUDIO && i === g));
+    // previews wear the colour in hand (black for charcoal) and the tool's way of laying it
+    const ink = this.app.inkColor();
+    const key = hex(ink) + (t === 'paint' ? 's' : '');
     if (key !== this.previewKey) { this.previewKey = key; for (const c of this.previews.values()) c.dataset.todo = '1'; }
-    this.groupBtns.forEach((b, i) => b.classList.toggle('on', i === g));
-    const list = brushesIn(g), sel = this.app.set.brush;
+    const list = BRUSHES.filter((b) => groups.includes(fam(b))), sel = this.app.set.brush;
     this.blist.replaceChildren();
     const token = ++this.renderToken;
     const dpr = Math.min(2, devicePixelRatio || 1);
-    const W = Math.max(200, this.blist.clientWidth || 280), H = 58;
+    const W = Math.max(160, this.blist.clientWidth || 180), H = 58;
     const pending: [HTMLCanvasElement, number][] = [];
     for (const br of list) {
       let c = this.previews.get(br.id);
@@ -604,11 +607,11 @@ export class UI {
     }
     const work = () => {
       if (token !== this.renderToken) return;
-      const t = performance.now();
-      while (pending.length && performance.now() - t < 14) {
+      const t0 = performance.now();
+      while (pending.length && performance.now() - t0 < 14) {
         const [c, id] = pending.shift()!;
         const g2 = ctx2d(c); g2.clearRect(0, 0, c.width, c.height);
-        previewStroke(g2, c.width, c.height, BRUSHES[id], STUDIO ? this.app.color : { r: 244, g: 244, b: 246 }, undefined, this.app.tool === 'paint' ? 'soft' : '');
+        previewStroke(g2, c.width, c.height, BRUSHES[id], STUDIO ? ink : { r: 244, g: 244, b: 246 }, undefined, t === 'paint' ? 'soft' : '');
         delete c.dataset.todo;
       }
       if (pending.length) requestAnimationFrame(work);
