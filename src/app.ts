@@ -39,8 +39,8 @@ export class App {
   g: CanvasRenderingContext2D;
   dpr = 1; vw = 0; vh = 0;
   tool: Tool = 'brush';
-  /** Studio: no tool in hand; a finger moves the view and arranges layers. */
-  idle = false;
+  // Studio opens with no tool in hand: the full cup waits to be chosen from
+  idle = STUDIO;
   /** Studio: a ruler shape waiting to be dragged out on the paper. */
   shape: ShapeKind | null = null;
   private shapeDrag: { a: P; b: P; shift: boolean; alt: boolean } | null = null;
