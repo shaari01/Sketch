@@ -2,7 +2,7 @@
 
 **سكتش:** https://shaari01.github.io/Sketch/
 
-**أستوديو:** https://shaari01.github.io/Sketch/studio/
+**أستوديو:** https://shaari01.github.io/Studio/
 
 ## التثبيت على الجوال
 
