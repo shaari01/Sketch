@@ -291,6 +291,42 @@ export function iconFill(c: RGB) {
   <rect x="11" y="11" width="26" height="9" rx="4.5" fill="url(#${u}h)"/>`);
 }
 
+/** The broom: a polished wooden handle and a bound fan of golden straw. */
+export function iconBroom() {
+  const u = 'i' + uid++;
+  return svg(`<defs>
+    ${lg(u + 'w', 21, 0, 27, 0, [[0, '#7a4818'], [0.3, '#ffdcaa'], [0.62, '#c98a45'], [1, '#6a3a10']])}
+    ${lg(u + 's', 10, 26, 30, 46, [[0, '#ffe7a3'], [0.45, '#e9b54a'], [1, '#9a6414']])}
+    ${lg(u + 'b', 0, -2, 0, 2, [[0, '#d0473c'], [0.5, '#8e1e16'], [1, '#4d0c07']])}
+    ${lg(u + 'h', 0, 0, 0, 8, SPEC)}
+  </defs>
+  <g transform="rotate(38 24 24)">
+    <rect x="21" y="1" width="6" height="25" rx="3" fill="url(#${u}w)"/>
+    <rect x="22.1" y="2.6" width="1.5" height="21" rx=".75" fill="#fff" opacity=".6"/>
+    <path d="M19.2 24.5 H28.8 L35.5 44.5 Q24 47.5 12.5 44.5 Z" fill="url(#${u}s)" stroke="#8a5a12" stroke-opacity=".55" stroke-width=".8"/>
+    <path d="M21.5 27 L18.5 44.6 M24 27 V45.4 M26.5 27 L29.5 44.6 M19.6 27 L15.2 44.2 M28.4 27 L32.8 44.2" stroke="#8a5a12" stroke-opacity=".55" stroke-width=".9" stroke-linecap="round"/>
+    <path d="M14.5 44.6 Q24 46.8 33.5 44.6" fill="none" stroke="#fff3cf" stroke-opacity=".7" stroke-width="1"/>
+    <g transform="translate(24 27.2)"><rect x="-5.6" y="-1.9" width="11.2" height="3.8" rx="1.6" fill="url(#${u}b)"/>
+      <rect x="-5" y="-1.6" width="10" height="1.2" rx=".6" fill="#fff" opacity=".45"/></g>
+    <g transform="translate(24 32.6)"><rect x="-7.4" y="-1.5" width="14.8" height="3" rx="1.4" fill="url(#${u}b)"/>
+      <rect x="-6.8" y="-1.3" width="13.6" height=".9" rx=".45" fill="#fff" opacity=".4"/></g>
+  </g>`);
+}
+
+/** The grid: a glossy blue frame of squares; lit when the grid is on the paper. */
+export function iconGrid(on = false) {
+  const u = 'i' + uid++;
+  const a = on ? ['#c9f0ff', '#3aa7ff', '#0d5fc4'] : ['#e3ebf3', '#7fa3c7', '#3f6487'];
+  return svg(`<defs>
+    ${lg(u + 'f', 8, 8, 40, 40, [[0, a[0]], [0.5, a[1]], [1, a[2]]])}
+    ${lg(u + 'h', 0, 8, 0, 20, SPEC)}
+  </defs>
+  <rect x="8.5" y="9.5" width="31" height="31" rx="7.5" fill="none" stroke="#000" stroke-opacity=".22" stroke-width="3.4" transform="translate(0 1.4)"/>
+  <rect x="8.5" y="8.5" width="31" height="31" rx="7.5" fill="${on ? 'rgba(80,170,255,.14)' : 'none'}" stroke="url(#${u}f)" stroke-width="3.4"/>
+  <path d="M18.8 9.5 V38.5 M29.2 9.5 V38.5 M9.5 18.8 H38.5 M9.5 29.2 H38.5" stroke="url(#${u}f)" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M12 10.6 H36 Q38 10.6 38.3 13" fill="none" stroke="url(#${u}h)" stroke-width="1.4" stroke-linecap="round"/>`);
+}
+
 // ---------------------------------------------------------------- brush groups
 export function iconGroup(g: number) {
   const u = 'i' + uid++;

@@ -7,7 +7,7 @@ import { cutLayer } from './cutter';
 import { renderMedia, playing, hitMedia, mediaCorners } from './media';
 import { StrokeEngine, Tool, InPt } from './stroke';
 import { View, composite, FloatLayer } from './view';
-import { RGB, clamp, makeCanvas, ctx2d, Rect, isTouchDevice, hex, parseHex, rgbStr } from './util';
+import { RGB, clamp, makeCanvas, ctx2d, Rect, isTouchDevice, hex, parseHex, rgbStr, defaultSize } from './util';
 import { P, boxCorners, isAffine, affineOf, drawQuad, inQuad } from './warp';
 import { modifiers, wasModifier, markModifier, heldIds } from './mods';
 import { ShapeKind, shapeBox, lineEnds, tracePath, isLine, linePoints, lineDash } from './shapes';
@@ -149,6 +149,7 @@ export class App {
     if (this.dirtyRender) {
       this.dirtyRender = false;
       composite(this.g, this.doc, this.view, this.dpr, this.vw, this.vh, this.floatLayer());
+      this.drawGrid();
       this.drawOverlays();
     }
     requestAnimationFrame(this.loop);
@@ -940,6 +941,54 @@ export class App {
       // a quick pinch in or out snaps the artwork back to fit the screen
       this.fitView(true);
     }
+  }
+
+  // ---------------------------------------------------------------- the grid and the broom (under the background in the layers)
+  /** Squares over the paper to help the drawing, grown from its two middle lines. Drawn on the screen only:
+   *  never saved, never exported, never in the undo steps. */
+  grid = false;
+  setGrid(on: boolean) { this.grid = on; this.requestRender(); }
+  private drawGrid() {
+    if (!this.grid) return;
+    const g = this.g, W = this.doc.w, H = this.doc.h, k = 1 / this.view.s;
+    g.save();
+    g.setTransform(new DOMMatrix([this.dpr, 0, 0, this.dpr, 0, 0]).multiplySelf(this.view.matrix()));
+    const cell = Math.min(W, H) / 6;
+    const xs: number[] = [], ys: number[] = [];
+    for (let x = W / 2 - cell; x > 0.5; x -= cell) xs.push(x);
+    for (let x = W / 2 + cell; x < W - 0.5; x += cell) xs.push(x);
+    for (let y = H / 2 - cell; y > 0.5; y -= cell) ys.push(y);
+    for (let y = H / 2 + cell; y < H - 0.5; y += cell) ys.push(y);
+    // a dark line in a light halo, seen on any paper; the two middle lines a little stronger
+    for (const main of [false, true]) {
+      g.beginPath();
+      for (const x of main ? [W / 2] : xs) { g.moveTo(x, 0); g.lineTo(x, H); }
+      for (const y of main ? [H / 2] : ys) { g.moveTo(0, y); g.lineTo(W, y); }
+      g.lineWidth = (main ? 3 : 2.4) * k; g.strokeStyle = 'rgba(255,255,255,.55)'; g.stroke();
+      g.lineWidth = (main ? 1.3 : 0.9) * k; g.strokeStyle = main ? 'rgba(30,30,40,.55)' : 'rgba(30,30,40,.35)'; g.stroke();
+    }
+    g.restore();
+  }
+  /** The broom: everything as at first opening (one empty layer on white paper the size of the screen, seen whole,
+   *  no grid). Two fingers bring the work back. */
+  sweep() {
+    this.commitFloat(); this.endResize();
+    const doc = this.doc, app = this, s = defaultSize();
+    const old = { layers: doc.layers.slice(), active: doc.active, w: doc.w, h: doc.h, bg: doc.bgColor, bgv: doc.bgVisible, grid: this.grid };
+    const fresh = new Layer(s.w, s.h);
+    const put = (layers: Layer[], active: number, w: number, h: number, bg: string, bgv: boolean, grid: boolean) => {
+      doc.layers.splice(0, doc.layers.length, ...layers);
+      doc.active = active; doc.w = w; doc.h = h; doc.bgColor = bg; doc.bgVisible = bgv; app.grid = grid;
+      app.engine.resize(); doc.emit('resize'); doc.emit('layers');
+      app.fitView(); app.ui.refreshLayers(); app.requestRender();
+    };
+    const run = () => put([fresh], 0, s.w, s.h, '#ffffff', true, false);
+    run();
+    this.history.push({
+      bytes: old.layers.length * old.w * old.h * 4,
+      undo: () => put(old.layers, old.active, old.w, old.h, old.bg, old.bgv, old.grid),
+      redo: run,
+    });
   }
 
   fitView(animate = false) {

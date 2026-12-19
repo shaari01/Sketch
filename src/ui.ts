@@ -60,7 +60,7 @@ export class UI {
     this.base = { ...app.color };
     this.buildTools();
     this.buildPads();
-    this.buildBrushes();
+    this.buildBrushes(); this.warmPreviews();
     this.buildColors();
     this.buildLayers();
     this.buildExport();
@@ -575,7 +575,7 @@ export class UI {
     paint();
   }
   private renderToken = 0;
-  private previewKey = '';
+  private previewKey = STUDIO ? '' : 'w';
   private groupBtns: HTMLButtonElement[] = [];
   /** The brushes of the tool in hand: Studio shows one list, Sketch the family g from its column. */
   private showList(g = -1) {
@@ -584,23 +584,17 @@ export class UI {
     this.groupBtns.forEach((b, i) => b.classList.toggle('on', !STUDIO && i === g));
     // previews wear the colour in hand (black for charcoal) and the tool's way of laying it
     const ink = this.app.inkColor();
-    const key = hex(ink) + (t === 'paint' ? 's' : '');
+    // Sketch draws its previews in white whatever the colour: only Studio's wear the colour in hand
+    const key = (STUDIO ? hex(ink) : 'w') + (t === 'paint' ? 's' : '');
     if (key !== this.previewKey) { this.previewKey = key; for (const c of this.previews.values()) c.dataset.todo = '1'; }
     const list = BRUSHES.filter((b) => groups.includes(fam(b))), sel = this.app.set.brush;
     this.blist.replaceChildren();
     const token = ++this.renderToken;
     const dpr = Math.min(2, devicePixelRatio || 1);
-    const W = Math.max(160, this.blist.clientWidth || 180), H = 58;
+    const W = STUDIO ? Math.max(160, this.blist.clientWidth || 180) : 0, H = 58;
     const pending: [HTMLCanvasElement, number][] = [];
     for (const br of list) {
-      let c = this.previews.get(br.id);
-      if (!c) {
-        c = makeCanvas(W * dpr, H * dpr);
-        c.dataset.todo = '1';
-        this.previews.set(br.id, c);
-        const id = br.id;
-        onTap(c, () => this.pickBrush(id));
-      }
+      const c = this.previewCanvas(br.id, W, H, dpr);
       c.classList.toggle('sel', br.id === sel);
       if (c.dataset.todo) pending.push([c, br.id]);
       this.blist.append(c);
@@ -619,6 +613,38 @@ export class UI {
     requestAnimationFrame(work);
     const selEl = this.previews.get(sel);
     if (selEl && list.some((b) => b.id === sel)) requestAnimationFrame(() => selEl.scrollIntoView({ block: 'nearest' }));
+  }
+  /** Sketch's previews: fixed size, white, so they are drawn once, ahead of time. */
+  private static PW = 172; private static PH = 40;
+  private previewCanvas(id: number, W: number, H: number, dpr: number) {
+    let c = this.previews.get(id);
+    if (!c) {
+      if (!STUDIO) { W = UI.PW; H = UI.PH; }
+      c = makeCanvas(Math.round(W * dpr), Math.round(H * dpr));
+      c.dataset.todo = '1';
+      this.previews.set(id, c);
+      onTap(c, () => this.pickBrush(id));
+    }
+    return c;
+  }
+  /** While the app rests after opening, every brush preview is drawn, a few at a time, so the list opens at once. */
+  private warmPreviews() {
+    if (STUDIO) return;
+    const dpr = Math.min(2, devicePixelRatio || 1), todo = BRUSHES.map((b) => b.id);
+    const idle = (f: (d?: { timeRemaining(): number }) => void) =>
+      'requestIdleCallback' in window ? (window as any).requestIdleCallback(f, { timeout: 400 }) : setTimeout(() => f(), 30);
+    const step = (d?: { timeRemaining(): number }) => {
+      const t0 = performance.now();
+      while (todo.length && (d ? d.timeRemaining() > 2 : performance.now() - t0 < 8)) {
+        const id = todo.shift()!, c = this.previewCanvas(id, 0, 0, dpr);
+        if (!c.dataset.todo) continue;
+        const g = ctx2d(c); g.clearRect(0, 0, c.width, c.height);
+        previewStroke(g, c.width, c.height, BRUSHES[id], { r: 244, g: 244, b: 246 });
+        delete c.dataset.todo;
+      }
+      if (todo.length) idle(step);
+    };
+    setTimeout(() => idle(step), 600);
   }
   private rememberBrushSettings() {
     const s = this.app.set as any;
@@ -942,7 +968,12 @@ export class UI {
       apply(after);
       this.app.history.push({ bytes: 0, undo: () => apply(before), redo: () => apply(after) });
     });
-    m.append(eye, fill);
+    // the broom: everything as at first opening (two fingers bring the work back); the grid: on and off
+    const broom = btn(I.iconBroom()); onTap(broom, () => { this.app.sweep(); });
+    const grid = btn(I.iconGrid(this.app.grid));
+    if (this.app.grid) grid.classList.add('on');
+    onTap(grid, () => { this.app.setGrid(!this.app.grid); this.refreshLayers(); });
+    m.append(broom, eye, grid, fill);
     return m;
   }
 

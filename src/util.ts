@@ -87,3 +87,13 @@ export function clipRect(r: Rect, w: number, h: number): Rect | null {
 
 export const isTouchDevice = () => matchMedia('(pointer: coarse)').matches;
 export const isIOS = () => /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+/** The paper as at first opening: the visible screen at native resolution, so it fills the screen. */
+export function defaultSize() {
+  const dpr = Math.min(3, devicePixelRatio || 1);
+  const w = innerWidth, h = innerHeight;
+  const cap = isTouchDevice() ? 4096 : 6000;
+  let W = Math.round(w * dpr), H = Math.round(h * dpr);
+  const k = Math.min(1, cap / Math.max(W, H));
+  return { w: Math.round(W * k), h: Math.round(H * k) };
+}
