@@ -964,8 +964,9 @@ export class App {
       g.beginPath();
       for (const x of main ? [W / 2] : xs) { g.moveTo(x, 0); g.lineTo(x, H); }
       for (const y of main ? [H / 2] : ys) { g.moveTo(0, y); g.lineTo(W, y); }
-      g.lineWidth = (main ? 3 : 2.4) * k; g.strokeStyle = 'rgba(255,255,255,.55)'; g.stroke();
-      g.lineWidth = (main ? 1.3 : 0.9) * k; g.strokeStyle = main ? 'rgba(30,30,40,.55)' : 'rgba(30,30,40,.35)'; g.stroke();
+      // hairlines, faint: a help for the eye, never in the way
+      g.lineWidth = (main ? 1.8 : 1.4) * k; g.strokeStyle = 'rgba(255,255,255,.35)'; g.stroke();
+      g.lineWidth = (main ? 0.7 : 0.5) * k; g.strokeStyle = main ? 'rgba(40,40,52,.26)' : 'rgba(40,40,52,.16)'; g.stroke();
     }
     g.restore();
   }

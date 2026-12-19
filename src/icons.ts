@@ -321,10 +321,10 @@ export function iconGrid(on = false) {
     ${lg(u + 'f', 8, 8, 40, 40, [[0, a[0]], [0.5, a[1]], [1, a[2]]])}
     ${lg(u + 'h', 0, 8, 0, 20, SPEC)}
   </defs>
-  <rect x="8.5" y="9.5" width="31" height="31" rx="7.5" fill="none" stroke="#000" stroke-opacity=".22" stroke-width="3.4" transform="translate(0 1.4)"/>
-  <rect x="8.5" y="8.5" width="31" height="31" rx="7.5" fill="${on ? 'rgba(80,170,255,.14)' : 'none'}" stroke="url(#${u}f)" stroke-width="3.4"/>
-  <path d="M18.8 9.5 V38.5 M29.2 9.5 V38.5 M9.5 18.8 H38.5 M9.5 29.2 H38.5" stroke="url(#${u}f)" stroke-width="2.4" stroke-linecap="round"/>
-  <path d="M12 10.6 H36 Q38 10.6 38.3 13" fill="none" stroke="url(#${u}h)" stroke-width="1.4" stroke-linecap="round"/>`);
+  <rect x="9.4" y="11.9" width="29.2" height="27.2" rx="6.6" fill="none" stroke="#000" stroke-opacity=".22" stroke-width="2.8"/>
+  <rect x="9.4" y="10.4" width="29.2" height="27.2" rx="6.6" fill="${on ? 'rgba(80,170,255,.14)' : 'none'}" stroke="url(#${u}f)" stroke-width="2.8"/>
+  <path d="M19.1 11.4 V36.6 M28.9 11.4 V36.6 M10.4 19.5 H37.6 M10.4 28.5 H37.6" stroke="url(#${u}f)" stroke-width="2" stroke-linecap="round"/>
+  <path d="M12.6 12 H35.4 Q37.2 12 37.4 14" fill="none" stroke="url(#${u}h)" stroke-width="1.2" stroke-linecap="round"/>`);
 }
 
 // ---------------------------------------------------------------- brush groups

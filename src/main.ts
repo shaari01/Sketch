@@ -47,3 +47,22 @@ async function start() {
   (window as any).__app = app;
 }
 start();
+
+// The whole screen: an installed app opens so by itself (manifest: fullscreen); in the browser the first touch
+// takes it, and again after the screen is left (a page may enter fullscreen only on a touch).
+{
+  const installed = matchMedia('(display-mode: fullscreen)').matches;
+  const de = document.documentElement as any;
+  if (!installed && (de.requestFullscreen || de.webkitRequestFullscreen)) {
+    const go = () => {
+      const d = document as any;
+      if (d.fullscreenElement || d.webkitFullscreenElement) return;
+      try {
+        const r = de.requestFullscreen ? de.requestFullscreen({ navigationUI: 'hide' }) : de.webkitRequestFullscreen();
+        r?.catch?.(() => {});
+      } catch { /* not allowed here */ }
+    };
+    addEventListener('pointerup', go, true);
+    addEventListener('touchend', go, true);
+  }
+}

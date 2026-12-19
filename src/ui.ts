@@ -615,7 +615,7 @@ export class UI {
     if (selEl && list.some((b) => b.id === sel)) requestAnimationFrame(() => selEl.scrollIntoView({ block: 'nearest' }));
   }
   /** Sketch's previews: fixed size, white, so they are drawn once, ahead of time. */
-  private static PW = 172; private static PH = 40;
+  private static PW = 144; private static PH = 36;
   private previewCanvas(id: number, W: number, H: number, dpr: number) {
     let c = this.previews.get(id);
     if (!c) {
@@ -970,7 +970,7 @@ export class UI {
     });
     // the broom: everything as at first opening (two fingers bring the work back); the grid: on and off
     const broom = btn(I.iconBroom()); onTap(broom, () => { this.app.sweep(); });
-    const grid = btn(I.iconGrid(this.app.grid));
+    const grid = btn(I.iconGrid(this.app.grid), 'flat');
     if (this.app.grid) grid.classList.add('on');
     onTap(grid, () => { this.app.setGrid(!this.app.grid); this.refreshLayers(); });
     m.append(broom, eye, grid, fill);
