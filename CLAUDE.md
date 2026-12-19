@@ -57,8 +57,13 @@
 
 ## فيديو شرح سكتش (`tools/video/`)
 
-- **آخر نسخة:** `docs/video/sketch-guide-v3.mp4`.
-- **السكربت:** `tools/video/make2.cjs`. يعمل مع Playwright وChromium وffmpeg، والمعاينة على المنفذ 4173.
+- **آخر نسخة:** `docs/video/sketch-guide-v4.mp4` (720×1280)، وهي نفسها `public/guide.mp4` المنشورة على https://shaari01.github.io/Sketch/guide.mp4.
+- **نسخة يوتيوب شورتس:** `docs/video/sketch-shorts-v4.mp4` (1080×1920). الفيديو داخل إطار الجوال الذي صممه المستخدم (`tools/video/reels/phone-frame.png`) على خلفية خرسانية، بأبعاد شاشة الريلز، فلا يحجب اسم القناة والأزرار شاشة التطبيق.
+- **الموسيقى:** ملفا mp3 وُلّدا في «محادثة الدرع» (مستودع ستوديو). لم تُضَف بعد.
+- **السكربت:** `tools/video/make3.cjs`. يعمل مع Playwright وChromium وffmpeg، والمعاينة على المنفذ 4173.
+  - يلتقط الإطارات بـ `clip.scale: 2`. دون ذلك يعيد CDP صورًا بحجم 360×640 مهما كان deviceScaleFactor، وهذا كان سبب ضعف دقة v3.
+  - الترميز: `ffmpeg -framerate 30 -i frames/%05d.jpg -c:v libx264 -preset slow -crf 20 -pix_fmt yuv420p -tune animation -movflags +faststart out.mp4`.
+  - نسخة الشورتس: `python3 reels.py` يطبع موضع الشاشة ويبني `reels/overlay.png`، ثم يُوضع الفيديو تحته بـ ffmpeg (انظر رسالة الـ commit).
 - **قواعد المستخدم للفيديو:**
   - عربي فقط، بكلمات مختصرة.
   - يظهر الإصبع فوق الأيقونة مباشرة وبطريقة النقر الحقيقية، لا بعيدًا عنها.
