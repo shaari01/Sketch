@@ -63,6 +63,8 @@ const CSS = `
   const ctx = await browser.newContext({ viewport: { width: 360, height: 640 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
   const page = await ctx.newPage();
   page.on('pageerror', (e) => console.log('ERR', e.message));
+  // the recording is already full screen: the app's own request would resize the headless window
+  await page.addInitScript(() => { Element.prototype.requestFullscreen = undefined; Element.prototype.webkitRequestFullscreen = undefined; });
   await page.goto('http://localhost:4173/');
   await page.waitForFunction(() => window.__app);
   await page.addStyleTag({ content: CSS });
@@ -195,7 +197,7 @@ const CSS = `
   st.card = `<div class="card"><img src="${ICON}" style="width:170px;height:auto;filter:drop-shadow(0 18px 30px rgba(0,0,0,.55))">
     <h1 style="margin-top:18px">سكتش</h1><p>مرسمك في جيبك… ارسم بأصابعك</p></div>`;
   st.cardOp = 1;
-  await F(80);
+  await F(62);
 
   // ---------------------------------------------------------------- 2 · open the link
   st.card = `<div class="card" style="justify-content:flex-start;padding-top:120px">
@@ -204,7 +206,7 @@ const CSS = `
   await F(8);
   await handIn([{ k: 1, x: 200, y: 150, flip: false, up: true }], null);
   st.hands[0].press = true; await F(4); st.hands[0].press = false;
-  await F(56);
+  await F(42);
   await handOut();
 
   // ---------------------------------------------------------------- 3 · install from inside the page
@@ -296,6 +298,7 @@ const CSS = `
   // brush library
   await tapIcon(pencil, { t: 'الفُرش', s: 'نقرة ثانية على الأداة' }, 1, 20, 12);
   await handOut();
+  await page.waitForTimeout(500);
   const grp = await rect('#brushes .groups button', 2);
   await tapIcon(grp, { t: '١٢٠ فرشاة', s: 'اختر المجموعة', at: 'right', light: true }, 1, 16, 14);
   await handOut();
@@ -391,6 +394,7 @@ const CSS = `
       window.__app.__fit(false); const t = { x: v.x, y: v.y, s: v.s, r: v.r };
       Object.assign(v, f); window.__app.requestRender(); return [f, t];
     });
+    await app(() => { const a = window.__app; a.fitView = a.__fit; });
     for (let i = 1; i <= 14; i++) {
       const e = 1 - Math.pow(1 - i / 14, 3);
       await app(([f, t, e]) => { const v = window.__app.view; v.x = f.x + (t.x - f.x) * e; v.y = f.y + (t.y - f.y) * e; v.s = f.s + (t.s - f.s) * e; v.r = f.r + (t.r - f.r) * e; window.__app.requestRender(); }, [from, to, e]);
@@ -406,7 +410,13 @@ const CSS = `
   const plus = await rect('#layers .head button');
   await tapIcon(plus, { t: 'طبقة جديدة', s: 'النقر على +', light: true, at: 'left' }, 1, 14, 22);
   await handOut();
-  await touch('touchStart', [[lb.x, lb.y]]); await touch('touchEnd', []); await F(6);
+  // the background's menu (as after two taps on its row), then the grid
+  const bgMenu = () => app(() => { const u = window.__app.ui; window.__app.commitFloat?.(); window.__app.doc.active = -1; u.menuFor = 'bg'; u.refreshLayers(); });
+  await bgMenu(); await F(6);
+  const gridB = await rect('#layers .lmenu button', 2);
+  await tapIcon(gridB, { t: 'شبكة مساعدة', s: 'النقر على الشبكة', cx: gridB.x, y: gridB.y + 112 }, 1, 14, 14);
+  await handOut();
+  await touch('touchStart', [[lb.x, lb.y]]); await touch('touchEnd', []); await F(36);
 
   // ---------------------------------------------------------------- 8 · four fingers: save
   await multiTap(4, [200, 330], { t: 'حفظ', s: 'النقر بأربعة أصابع' });
@@ -420,20 +430,29 @@ const CSS = `
     const r = await rect('#export button', i);
     st.ring = { x: r.x, y: r.y, r: r.w / 2 + 6 };
     await handIn([{ k: 1, x: r.x, y: r.y + r.h * 0.4, flip: false, up: true }], { ...labels[i], y: r.y - r.h / 2 - 78 });
-    await F(40);
+    await F(32);
     await handOut();
   }
   st.ring = null;
   await app(() => window.__app.ui.closePanels());
+  await F(6);
+
+  // the broom: a new page, as at first opening
+  await touch('touchStart', [[lb.x, lb.y]]); await touch('touchEnd', []); await F(4);
+  await bgMenu(); await F(6);
+  const broomB = await rect('#layers .lmenu button', 0);
+  await tapIcon(broomB, { t: 'لوحة جديدة', s: 'النقر على المكنسة', cx: broomB.x + 40, y: broomB.y + 112 }, 1, 14, 16);
+  await handOut();
+  await touch('touchStart', [[lb.x, lb.y]]); await touch('touchEnd', []); await F(24);
 
   // ---------------------------------------------------------------- 9 · autosave + outro
   st.card = `<div class="card" style="background:rgba(12,12,14,.88)"><h2>يُحفظ عملك تلقائيًا</h2><p>تعود فتجد لوحتك كما تركتها<br>ويعمل حتى دون إنترنت</p></div>`;
   await tween(12, (e) => { st.cardOp = e; });
-  await F(70);
+  await F(54);
   st.card = `<div class="card"><img src="${ICON}" style="width:150px;height:auto;filter:drop-shadow(0 18px 30px rgba(0,0,0,.55))">
     <h1 style="margin-top:16px">سكتش</h1><p class="gold" style="font-size:17px">ارسم… في أي مكان</p>
     <div class="bar" style="margin-top:34px;width:auto;justify-content:center">shaari01.github.io/Sketch</div></div>`;
-  await F(90);
+  await F(84);
   console.log('frames', n);
   await browser.close();
 })();
